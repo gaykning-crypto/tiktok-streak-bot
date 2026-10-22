@@ -3,70 +3,105 @@
   <CheatEntries>
     <CheatEntry>
       <ID>1</ID>
-      <Description>"[CLICK HERE] Set Optical Camo Points to 32,000 (Universal)"</Description>
+      <Description>"[CLICK HERE] Auto-Grab Camo Points &amp; Freeze at 30,000"</Description>
       <VariableType>Auto Assembler Script</VariableType>
       <AssemblerScript>[ENABLE]
 {$lua}
 if syntaxcheck then return end
 
 local base = getAddress("GRB_vulkan.exe")
-if base == nil then
+if not base then
   base = getAddress("GRB.exe")
 end
 
-if base == nil then
-  showMessage("Error: Ghost Recon Breakpoint is not running!\nPlease launch the game and load into Conquest mode first.")
+if not base then
+  showMessage("Please attach Cheat Engine to GRB_vulkan.exe (or GRB.exe) first!")
   return
 end
 
+-- Engine vtable offset for Optical Camo struct
 local target_vtable = base + 0x48A1E10
 local vtable_hex = string.format("%016X", target_vtable)
 
--- Format into byte pattern
+-- Form byte pattern (little endian)
 local aob_str = ""
 for i = 16, 2, -2 do
   aob_str = aob_str .. vtable_hex:sub(i-1, i) .. " "
 end
 aob_str = aob_str:sub(1, -2)
 
-local ms = AOBScan(aob_str, "*X*W*C")
-if ms == nil or ms.Count == 0 then
-  showMessage("Optical Camo data not found in RAM yet.\nOpen your Optical Camo menu once in-game, then try clicking this again.")
-  return
-end
-
+local ms = AOBScan(aob_str, "*W")
 local target_addr = nil
-for i = 0, ms.Count - 1 do
-  local a = getAddress(ms[i])
-  if a then
-    local max_cap = readInteger(a - 12)
-    if max_cap == 32500 then
+
+if ms then
+  for i = 0, ms.Count - 1 do
+    local a = getAddress(ms[i])
+    if a and readInteger(a - 12) == 32500 then
       target_addr = a - 16
       break
     end
   end
+  ms.destroy()
 end
-ms.destroy()
 
-if target_addr ~= nil then
-  writeInteger(target_addr, 32000)
+if target_addr then
   registerSymbol("MY_CAMO_POINTS", target_addr)
-  showMessage("SUCCESS!\nOptical Camo Points set to 32,000!\n\nAlt+Tab into Breakpoint and open your Optical Camo menu to unlock everything!")
+  
+  -- Force write 30,000 immediately
+  writeInteger(target_addr, 30000)
+
+  -- Start a 50ms fast-lock timer so the game cannot overwrite it
+  if camoTimer then
+    camoTimer.setEnabled(false)
+    camoTimer.destroy()
+  end
+
+  camoTimer = createTimer(getMainForm())
+  camoTimer.Interval = 50
+  camoTimer.OnTimer = function(t)
+    if target_addr then
+      writeInteger(target_addr, 30000)
+    end
+  end
+  camoTimer.setEnabled(true)
+
+  -- Also freeze in the Cheat Engine list
+  local al = getAddressList()
+  local mr = al.getMemoryRecordByDescription("Current Camo Points (Frozen)")
+  if mr then
+    mr.Value = "30000"
+    mr.Active = true
+  end
+
+  showMessage("LOCKED!\nOptical Camo Points grabbed and FROZEN at 30,000!\n\nAlt+Tab into Breakpoint and buy your upgrades now!")
 else
-  showMessage("Found module references, but not the active save struct.\nOpen the Optical Camo menu in-game and try again.")
+  showMessage("Could not auto-detect Optical Camo data yet.\nPlease open the Optical Camo menu once in-game, then click this again.")
 end
 
 {$asm}
 [DISABLE]
 {$lua}
 if syntaxcheck then return end
+
+if camoTimer then
+  camoTimer.setEnabled(false)
+  camoTimer.destroy()
+  camoTimer = nil
+end
+
+local al = getAddressList()
+local mr = al.getMemoryRecordByDescription("Current Camo Points (Frozen)")
+if mr then
+  mr.Active = false
+end
+
 unregisterSymbol("MY_CAMO_POINTS")
 {$asm}
 </AssemblerScript>
     </CheatEntry>
     <CheatEntry>
       <ID>2</ID>
-      <Description>"Current Camo Points (Real-Time)"</Description>
+      <Description>"Current Camo Points (Frozen)"</Description>
       <ShowAsSigned>0</ShowAsSigned>
       <VariableType>4 Bytes</VariableType>
       <Address>MY_CAMO_POINTS</Address>
