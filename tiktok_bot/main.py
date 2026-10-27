@@ -55,6 +55,11 @@ def main():
     # Optional tray thread
     tray_icon = create_tray_icon(app, scheduler)
     if tray_icon:
+        def on_close():
+            app.withdraw()
+            app.log("App running minimized in system tray. Right-click tray icon to Exit.")
+        app.protocol("WM_DELETE_WINDOW", on_close)
+
         tray_thread = threading.Thread(target=tray_icon.run, daemon=True)
         tray_thread.start()
 
