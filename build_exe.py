@@ -31,7 +31,7 @@ def build():
     print("Command:", " ".join(cmd))
     subprocess.check_call(cmd)
     print("\n" + "=" * 60)
-    print("✓ BUILD SUCCESSFUL!")
+    print("[OK] BUILD SUCCESSFUL!")
     print("Executable directory: dist/TikTokStreakBot/")
     print("Launcher: dist/TikTokStreakBot/TikTokStreakBot.exe")
     print("=" * 60)
