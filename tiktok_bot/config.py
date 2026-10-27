@@ -1,0 +1,128 @@
+"""Configuration and state management for TikTok Streak Automator."""
+import copy
+import json
+import random
+from datetime import datetime
+from pathlib import Path
+from typing import Dict, Any, List
+from tiktok_bot.paths import get_config_path, ensure_app_dirs
+
+DEFAULT_CONFIG: Dict[str, Any] = {
+    "version": "1.0.0",
+    "schedule": {
+        "enabled": True,
+        "time": "23:00",
+        "timezone": "local",
+        "send_before_midnight_default": True
+    },
+    "messages": {
+        "mode": "default",  # "default", "random", "sequential"
+        "default_text": "🔥",
+        "custom_pool": ["🔥", "Streak! ⏰", "Daily check-in 👋", "🔥🔥🔥"],
+        "sequential_index": 0
+    },
+    "friends": {
+        "auto_include_new": True,
+        "selected": {}
+    },
+    "settings": {
+        "minimize_to_tray": True,
+        "run_on_startup": False
+    }
+}
+
+class ConfigManager:
+    def __init__(self):
+        ensure_app_dirs()
+        self.config_path = get_config_path()
+        self._data: Dict[str, Any] = {}
+        self.load()
+
+    def load(self) -> Dict[str, Any]:
+        if not self.config_path.exists():
+            self._data = copy.deepcopy(DEFAULT_CONFIG)
+            self.save()
+        else:
+            try:
+                with open(self.config_path, "r", encoding="utf-8") as f:
+                    self._data = json.load(f)
+            except Exception:
+                self._data = copy.deepcopy(DEFAULT_CONFIG)
+                self.save()
+        return self._data
+
+    def save(self) -> None:
+        with open(self.config_path, "w", encoding="utf-8") as f:
+            json.dump(self._data, f, indent=2, ensure_ascii=False)
+
+    def get_schedule_time(self) -> str:
+        return self._data.get("schedule", {}).get("time", "23:00")
+
+    def set_schedule_time(self, time_str: str) -> None:
+        self._data.setdefault("schedule", {})["time"] = time_str
+        self.save()
+
+    def get_timezone(self) -> str:
+        return self._data.get("schedule", {}).get("timezone", "local")
+
+    def set_timezone(self, tz: str) -> None:
+        self._data.setdefault("schedule", {})["timezone"] = tz
+        self.save()
+
+    def get_message_mode(self) -> str:
+        return self._data.get("messages", {}).get("mode", "default")
+
+    def set_message_mode(self, mode: str) -> None:
+        if mode in ("default", "random", "sequential"):
+            self._data.setdefault("messages", {})["mode"] = mode
+            self.save()
+
+    def set_custom_pool(self, pool: List[str]) -> None:
+        self._data.setdefault("messages", {})["custom_pool"] = pool
+        self.save()
+
+    def get_custom_pool(self) -> List[str]:
+        return self._data.get("messages", {}).get("custom_pool", ["🔥"])
+
+    def get_next_message(self) -> str:
+        mode = self.get_message_mode()
+        messages_cfg = self._data.setdefault("messages", {})
+        
+        if mode == "default":
+            return messages_cfg.get("default_text", "🔥")
+        
+        pool = messages_cfg.get("custom_pool", ["🔥"])
+        if not pool:
+            return "🔥"
+            
+        if mode == "random":
+            return random.choice(pool)
+            
+        if mode == "sequential":
+            idx = messages_cfg.get("sequential_index", 0)
+            if idx >= len(pool):
+                idx = 0
+            msg = pool[idx]
+            messages_cfg["sequential_index"] = (idx + 1) % len(pool)
+            self.save()
+            return msg
+            
+        return "🔥"
+
+    def set_friend_target(self, user_id: str, name: str, enabled: bool) -> None:
+        selected = self._data.setdefault("friends", {}).setdefault("selected", {})
+        if user_id not in selected:
+            selected[user_id] = {"name": name, "enabled": enabled, "last_sent": None}
+        else:
+            selected[user_id]["name"] = name
+            selected[user_id]["enabled"] = enabled
+        self.save()
+
+    def get_friend_targets(self) -> Dict[str, Any]:
+        return self._data.get("friends", {}).get("selected", {})
+
+    def record_streak_sent(self, user_id: str) -> None:
+        selected = self._data.setdefault("friends", {}).setdefault("selected", {})
+        if user_id in selected:
+            selected[user_id]["last_sent"] = datetime.now().isoformat()
+            self.save()
