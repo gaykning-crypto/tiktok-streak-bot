@@ -86,7 +86,7 @@ def test_ensure_browser_installed_already_present(tmp_path, monkeypatch):
         mock_run.assert_not_called()
 
 def test_ensure_browser_installed_downloads_when_path_missing(tmp_path, monkeypatch):
-    """When executable_path does not exist on disk, subprocess.run should be called."""
+    """When executable_path does not exist on disk, compute_driver_executable should be used."""
     monkeypatch.setattr("tiktok_bot.config.get_config_path", lambda: tmp_path / "config.json")
     monkeypatch.setattr("tiktok_bot.engine.get_browser_profile_dir", lambda: tmp_path / "browser_profile")
     monkeypatch.setattr("tiktok_bot.engine.get_browsers_dir", lambda: tmp_path / "browsers")
@@ -95,24 +95,25 @@ def test_ensure_browser_installed_downloads_when_path_missing(tmp_path, monkeypa
     engine = TikTokEngine(cfg)
     
     mock_playwright = MagicMock()
-    # Path that does not exist
     mock_playwright.chromium.executable_path = str(tmp_path / "nonexistent" / "chrome.exe")
     mock_ctx = MagicMock()
     mock_ctx.__enter__.return_value = mock_playwright
     mock_ctx.__exit__.return_value = None
     
     with patch("tiktok_bot.engine.sync_playwright", return_value=mock_ctx), \
+         patch("playwright._impl._driver.compute_driver_executable", return_value=("node.exe", "cli.js")), \
          patch("tiktok_bot.engine.subprocess.run") as mock_run:
         logs = []
         engine.ensure_browser_installed(log_callback=logs.append)
         assert any("Downloading Playwright browser components" in log for log in logs)
         mock_run.assert_called_once_with(
-            [sys.executable, "-m", "playwright", "install", "chromium"],
+            ["node.exe", "cli.js", "install", "chromium"],
             env=os.environ,
             check=False
         )
 
 def test_ensure_browser_installed_downloads_on_exception(tmp_path, monkeypatch):
+    """When compute_driver_executable raises an exception, fallback to sys.executable -m playwright."""
     monkeypatch.setattr("tiktok_bot.config.get_config_path", lambda: tmp_path / "config.json")
     monkeypatch.setattr("tiktok_bot.engine.get_browser_profile_dir", lambda: tmp_path / "browser_profile")
     monkeypatch.setattr("tiktok_bot.engine.get_browsers_dir", lambda: tmp_path / "browsers")
@@ -127,6 +128,7 @@ def test_ensure_browser_installed_downloads_on_exception(tmp_path, monkeypatch):
     mock_ctx.__exit__.return_value = None
     
     with patch("tiktok_bot.engine.sync_playwright", return_value=mock_ctx), \
+         patch("playwright._impl._driver.compute_driver_executable", side_effect=Exception("Driver not found")), \
          patch("tiktok_bot.engine.subprocess.run") as mock_run:
         logs = []
         engine.ensure_browser_installed(log_callback=logs.append)
@@ -168,8 +170,8 @@ def test_fetch_conversations_mocked(tmp_path, monkeypatch):
          patch.object(engine, "ensure_browser_installed"):
         convs = engine.fetch_conversations()
         assert len(convs) == 2
-        assert convs[0] == {"id": "chat_0", "name": "Alice"}
-        assert convs[1] == {"id": "chat_1", "name": "Bob"}
+        assert convs[0] == {"id": "chat_alice", "name": "Alice"}
+        assert convs[1] == {"id": "chat_bob", "name": "Bob"}
         # Initial tab reuse: new_page should NOT have been called
         mock_context.new_page.assert_not_called()
 
@@ -190,14 +192,21 @@ def test_dispatch_streaks_to_targets_mocked(tmp_path, monkeypatch):
     chat_elem.is_visible.return_value = True
     input_box = MagicMock()
     
-    # get_by_text is used instead of brittle f"text='{name}'" locator
-    chat_loc = MagicMock()
-    chat_loc.first = chat_elem
-    mock_page.get_by_text.return_value = chat_loc
+    filter_mock = MagicMock()
+    filter_mock.first = chat_elem
+
+    chat_locator_mock = MagicMock()
+    chat_locator_mock.filter.return_value = filter_mock
 
     input_loc = MagicMock()
     input_loc.first = input_box
-    mock_page.locator.return_value = input_loc
+
+    def locator_side_effect(selector):
+        if "chat-item" in selector:
+            return chat_locator_mock
+        return input_loc
+
+    mock_page.locator.side_effect = locator_side_effect
     
     mock_context = MagicMock()
     mock_context.pages = [mock_page]
@@ -220,7 +229,7 @@ def test_dispatch_streaks_to_targets_mocked(tmp_path, monkeypatch):
             "[data-e2e='chat-item'], div[class*='DivItemContainer']",
             timeout=15000
         )
-        mock_page.get_by_text.assert_called_with("Alice O'Connor", exact=False)
+        chat_locator_mock.filter.assert_called_with(has_text="Alice O'Connor")
         chat_elem.click.assert_called_once()
         input_box.fill.assert_called_once_with("🔥")
         input_box.press.assert_called_once_with("Enter")
@@ -336,3 +345,183 @@ def test_dispatch_streaks_auto_fetches_when_no_targets(tmp_path, monkeypatch):
             results = engine.dispatch_streaks_to_targets()
             assert results.get("chat_0") is True
             assert "chat_0" in cfg.get_friend_targets()
+
+
+def test_dispatch_streaks_duplicate_prevention_skips_today(tmp_path, monkeypatch):
+    """Ensure targets already sent today are skipped unless force=True."""
+    from datetime import datetime
+    monkeypatch.setattr("tiktok_bot.config.get_config_path", lambda: tmp_path / "config.json")
+    monkeypatch.setattr("tiktok_bot.engine.get_browser_profile_dir", lambda: tmp_path / "browser_profile")
+    monkeypatch.setattr("tiktok_bot.engine.get_browsers_dir", lambda: tmp_path / "browsers")
+    
+    cfg = ConfigManager()
+    today = datetime.now().strftime("%Y-%m-%d")
+    cfg.set_friend_target("user_today", "Already Sent", True)
+    # Simulate already sent today
+    cfg._data["friends"]["selected"]["user_today"]["last_sent"] = f"{today}T10:00:00"
+    cfg.set_friend_target("user_pending", "Pending Friend", True)
+    
+    engine = TikTokEngine(cfg)
+    
+    mock_page = MagicMock()
+    chat_elem = MagicMock()
+    chat_elem.is_visible.return_value = True
+    input_box = MagicMock()
+    
+    filter_mock = MagicMock()
+    filter_mock.first = chat_elem
+    chat_locator_mock = MagicMock()
+    chat_locator_mock.filter.return_value = filter_mock
+    input_loc = MagicMock()
+    input_loc.first = input_box
+
+    def locator_side_effect(selector):
+        if "chat-item" in selector:
+            return chat_locator_mock
+        return input_loc
+
+    mock_page.locator.side_effect = locator_side_effect
+    
+    mock_context = MagicMock()
+    mock_context.pages = [mock_page]
+    mock_playwright = MagicMock()
+    mock_playwright.chromium.launch_persistent_context.return_value = mock_context
+    mock_ctx = MagicMock()
+    mock_ctx.__enter__.return_value = mock_playwright
+    mock_ctx.__exit__.return_value = None
+    
+    logs = []
+    with patch("tiktok_bot.engine.sync_playwright", return_value=mock_ctx), \
+         patch.object(engine, "ensure_browser_installed"):
+        # Run with force=False
+        results = engine.dispatch_streaks_to_targets(force=False, log_callback=logs.append)
+        
+        # user_today should be skipped
+        assert "user_today" not in results
+        assert any("Already sent streak to Already Sent today. Skipping." in log for log in logs)
+        # user_pending should be processed
+        assert results.get("user_pending") is True
+
+    # Now run with force=True
+    logs_force = []
+    with patch("tiktok_bot.engine.sync_playwright", return_value=mock_ctx), \
+         patch.object(engine, "ensure_browser_installed"):
+        results_force = engine.dispatch_streaks_to_targets(force=True, log_callback=logs_force.append)
+        assert results_force.get("user_today") is True
+        assert results_force.get("user_pending") is True
+
+
+def test_dispatch_streaks_sequential_run_cohesion(tmp_path, monkeypatch):
+    """Ensure in sequential mode, all targets receive the same message for the run."""
+    monkeypatch.setattr("tiktok_bot.config.get_config_path", lambda: tmp_path / "config.json")
+    monkeypatch.setattr("tiktok_bot.engine.get_browser_profile_dir", lambda: tmp_path / "browser_profile")
+    monkeypatch.setattr("tiktok_bot.engine.get_browsers_dir", lambda: tmp_path / "browsers")
+    
+    cfg = ConfigManager()
+    cfg.set_message_mode("sequential")
+    cfg.set_custom_pool(["SeqStep1", "SeqStep2", "SeqStep3"])
+    cfg.set_friend_target("u1", "Friend One", True)
+    cfg.set_friend_target("u2", "Friend Two", True)
+    
+    engine = TikTokEngine(cfg)
+    
+    mock_page = MagicMock()
+    chat_elem = MagicMock()
+    chat_elem.is_visible.return_value = True
+    input_box = MagicMock()
+    
+    filter_mock = MagicMock()
+    filter_mock.first = chat_elem
+    chat_locator_mock = MagicMock()
+    chat_locator_mock.filter.return_value = filter_mock
+    input_loc = MagicMock()
+    input_loc.first = input_box
+
+    def locator_side_effect(selector):
+        if "chat-item" in selector:
+            return chat_locator_mock
+        return input_loc
+
+    mock_page.locator.side_effect = locator_side_effect
+    
+    mock_context = MagicMock()
+    mock_context.pages = [mock_page]
+    mock_playwright = MagicMock()
+    mock_playwright.chromium.launch_persistent_context.return_value = mock_context
+    mock_ctx = MagicMock()
+    mock_ctx.__enter__.return_value = mock_playwright
+    mock_ctx.__exit__.return_value = None
+    
+    with patch("tiktok_bot.engine.sync_playwright", return_value=mock_ctx), \
+         patch.object(engine, "ensure_browser_installed"):
+        # First daily run -> both should receive SeqStep1
+        engine.dispatch_streaks_to_targets(force=True)
+        filled_calls = [c[0][0] for c in input_box.fill.call_args_list]
+        assert filled_calls == ["SeqStep1", "SeqStep1"]
+
+        input_box.fill.reset_mock()
+        # Second run -> both should receive SeqStep2
+        engine.dispatch_streaks_to_targets(force=True)
+        filled_calls2 = [c[0][0] for c in input_box.fill.call_args_list]
+        assert filled_calls2 == ["SeqStep2", "SeqStep2"]
+
+
+def test_open_interactive_login_requires_positive_signal_and_saves_state(tmp_path, monkeypatch):
+    """Ensure bare 'messages' URL is not sufficient; positive signal is required and saves storage state."""
+    monkeypatch.setattr("tiktok_bot.config.get_config_path", lambda: tmp_path / "config.json")
+    monkeypatch.setattr("tiktok_bot.engine.get_browser_profile_dir", lambda: tmp_path / "browser_profile")
+    monkeypatch.setattr("tiktok_bot.engine.get_browsers_dir", lambda: tmp_path / "browsers")
+    
+    cfg = ConfigManager()
+    engine = TikTokEngine(cfg)
+    
+    mock_page = MagicMock()
+    mock_page.url = "https://www.tiktok.com/messages"
+    mock_page.is_closed.side_effect = [False, False, True]  # loop twice then close
+    
+    # 1. When positive signal locator is NOT visible
+    mock_locator = MagicMock()
+    mock_locator.first.is_visible.return_value = False
+    mock_page.locator.return_value = mock_locator
+    
+    mock_context = MagicMock()
+    mock_context.pages = [mock_page]
+    mock_playwright = MagicMock()
+    mock_playwright.chromium.launch_persistent_context.return_value = mock_context
+    mock_ctx = MagicMock()
+    mock_ctx.__enter__.return_value = mock_playwright
+    mock_ctx.__exit__.return_value = None
+    
+    with patch("tiktok_bot.engine.sync_playwright", return_value=mock_ctx), \
+         patch.object(engine, "ensure_browser_installed"), \
+         patch("time.sleep"):
+        auth1 = engine.open_interactive_login()
+        # Should NOT authenticate because positive signal locator was not visible
+        assert auth1 is False
+        mock_context.storage_state.assert_not_called()
+
+    # 2. When positive signal locator IS visible
+    mock_page2 = MagicMock()
+    mock_page2.url = "https://www.tiktok.com/messages"
+    mock_page2.is_closed.return_value = False
+    
+    mock_locator2 = MagicMock()
+    mock_locator2.first.is_visible.return_value = True
+    mock_page2.locator.return_value = mock_locator2
+    
+    mock_context2 = MagicMock()
+    mock_context2.pages = [mock_page2]
+    mock_playwright2 = MagicMock()
+    mock_playwright2.chromium.launch_persistent_context.return_value = mock_context2
+    mock_ctx2 = MagicMock()
+    mock_ctx2.__enter__.return_value = mock_playwright2
+    mock_ctx2.__exit__.return_value = None
+    
+    with patch("tiktok_bot.engine.sync_playwright", return_value=mock_ctx2), \
+         patch.object(engine, "ensure_browser_installed"), \
+         patch("time.sleep"):
+        auth2 = engine.open_interactive_login()
+        assert auth2 is True
+        mock_context2.storage_state.assert_called_once_with(
+            path=str(engine.profile_dir / "storage_state.json")
+        )

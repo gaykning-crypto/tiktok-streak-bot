@@ -17,7 +17,10 @@ def test_ui_import_and_helpers():
     import tiktok_bot.ui
     assert hasattr(tiktok_bot.ui, "MonochromeApp")
 
-def test_monochrome_app_instantiation_and_features():
+def test_monochrome_app_instantiation_and_features(tmp_path, monkeypatch):
+    log_file = tmp_path / "app.log"
+    monkeypatch.setattr("tiktok_bot.ui.get_log_path", lambda: log_file)
+
     mock_config = MagicMock(spec=ConfigManager)
     mock_config.get_schedule_time.return_value = "23:00"
     mock_config.get_message_mode.return_value = "default"
@@ -43,11 +46,13 @@ def test_monochrome_app_instantiation_and_features():
         # Test status indicator
         assert "[CONNECTED]" in app.status_badge.cget("text")
 
-        # Test log appending
+        # Test log appending & persistent file logging
         app.log("Test log entry")
         app.update()
         log_content = app.log_box.get("1.0", "end")
         assert "Test log entry" in log_content
+        assert log_file.exists()
+        assert "Test log entry" in log_file.read_text(encoding="utf-8")
 
         # Test clearing log
         app._clear_log()
@@ -77,6 +82,23 @@ def test_monochrome_app_instantiation_and_features():
         mock_engine.is_authenticated.return_value = False
         app._update_status_indicator()
         assert "[DISCONNECTED]" in app.status_badge.cget("text")
+
+        # Test trigger_scheduled_run concurrency & busy deferral
+        app._is_busy = True
+        app.trigger_scheduled_run()
+        app.update()
+        assert "Scheduled run deferred - engine currently busy." in app.log_box.get("1.0", "end")
+
+        app._is_busy = False
+        app.trigger_scheduled_run()
+        # Wait briefly for thread to finish while pumping Tkinter events
+        import time
+        for _ in range(30):
+            app.update()
+            if not app._is_busy:
+                break
+            time.sleep(0.05)
+        mock_engine.dispatch_streaks_to_targets.assert_called_with(force=False, log_callback=app.log)
 
     finally:
         app.withdraw()

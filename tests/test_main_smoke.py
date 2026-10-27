@@ -82,7 +82,7 @@ def test_main_execution_without_tray():
         on_scheduled_run = mock_sched_inst.start.call_args[0][0]
         on_scheduled_run()
         mock_app_inst.log.assert_called_with("Scheduled streak run triggered by timer.")
-        mock_eng_inst.dispatch_streaks_to_targets.assert_called_once_with(log_callback=mock_app_inst.log)
+        mock_app_inst.trigger_scheduled_run.assert_called_once()
 
         mock_app_inst.mainloop.assert_called_once()
         mock_sched_inst.stop.assert_called_once()

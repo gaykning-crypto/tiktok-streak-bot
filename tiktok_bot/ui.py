@@ -1,11 +1,13 @@
 """Monochrome Utilitarian UI Console for TikTok Streak Automator."""
 import threading
-import customtkinter as ctk
+from datetime import datetime
 from typing import Optional
+import customtkinter as ctk
 from tiktok_bot.theme import (
     BG_DARK, PANEL_BG, BORDER_COLOR, TEXT_WHITE, TEXT_MUTED, ACTIVE_BG,
     BUTTON_WHITE, BUTTON_WHITE_HOVER, FONT_MONO, FONT_HEADING, FONT_TITLE
 )
+from tiktok_bot.paths import get_log_path
 from tiktok_bot.config import ConfigManager
 from tiktok_bot.engine import TikTokEngine
 from tiktok_bot.scheduler import SchedulerEngine
@@ -200,10 +202,17 @@ class MonochromeApp(ctk.CTk):
 
     def _append_log(self, message: str):
         try:
-            if not self.winfo_exists():
-                return
-            self.log_box.insert("end", f"> {message}\n")
-            self.log_box.see("end")
+            if self.winfo_exists():
+                self.log_box.insert("end", f"> {message}\n")
+                self.log_box.see("end")
+        except Exception:
+            pass
+
+        try:
+            log_path = get_log_path()
+            timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            with open(log_path, "a", encoding="utf-8") as f:
+                f.write(f"[{timestamp}] {message}\n")
         except Exception:
             pass
 
@@ -297,6 +306,29 @@ class MonochromeApp(ctk.CTk):
         finally:
             self._is_busy = False
 
+    def trigger_scheduled_run(self):
+        """Coordinate scheduled run avoiding collision with ongoing operations."""
+        if self._is_busy:
+            self.log("Scheduled run deferred - engine currently busy.")
+            return
+        self._is_busy = True
+        threading.Thread(target=self._run_scheduled_streaks, daemon=True).start()
+
+    def _run_scheduled_streaks(self):
+        try:
+            self.log("Starting scheduled streak dispatch...")
+            self.engine.dispatch_streaks_to_targets(force=False, log_callback=self.log)
+            try:
+                if self.winfo_exists():
+                    self.after(0, self._populate_friends_list)
+            except Exception:
+                pass
+            self.log("Scheduled streak dispatch complete.")
+        except Exception as e:
+            self.log(f"Scheduled dispatch error: {e}")
+        finally:
+            self._is_busy = False
+
     def _trigger_run_now(self):
         if self._is_busy:
             self.log("An operation is already in progress. Please wait.")
@@ -307,9 +339,12 @@ class MonochromeApp(ctk.CTk):
     def _run_streaks(self):
         try:
             self.log("Starting streak dispatch...")
-            self.engine.dispatch_streaks_to_targets(log_callback=self.log)
-            if self.winfo_exists():
-                self.after(0, self._populate_friends_list)
+            self.engine.dispatch_streaks_to_targets(force=True, log_callback=self.log)
+            try:
+                if self.winfo_exists():
+                    self.after(0, self._populate_friends_list)
+            except Exception:
+                pass
             self.log("Streak dispatch complete.")
         except Exception as e:
             self.log(f"Dispatch error: {e}")

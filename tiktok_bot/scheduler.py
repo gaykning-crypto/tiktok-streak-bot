@@ -2,11 +2,33 @@ import threading
 import time
 from datetime import datetime, timedelta
 from typing import Callable, Optional
+try:
+    import zoneinfo
+except ImportError:
+    zoneinfo = None
+
 from tiktok_bot.config import ConfigManager
 
-def calculate_seconds_until_next_run(target_time_str: str, now: Optional[datetime] = None) -> float:
+def calculate_seconds_until_next_run(
+    target_time_str: str,
+    tz_name: str = "local",
+    now: Optional[datetime] = None
+) -> float:
+    tz = None
+    if zoneinfo and tz_name and tz_name.lower() != "local":
+        try:
+            tz = zoneinfo.ZoneInfo(tz_name)
+        except Exception:
+            tz = None
+
     if now is None:
-        now = datetime.now()
+        now = datetime.now(tz) if tz else datetime.now()
+    else:
+        if tz:
+            if now.tzinfo is None:
+                now = now.replace(tzinfo=tz)
+            else:
+                now = now.astimezone(tz)
     
     parts = target_time_str.strip().split(":")
     hour = int(parts[0])
@@ -27,7 +49,8 @@ class SchedulerEngine:
 
     def get_seconds_until_next_run(self) -> float:
         schedule_time = self.config.get_schedule_time()
-        return calculate_seconds_until_next_run(schedule_time)
+        tz_name = self.config.get_timezone()
+        return calculate_seconds_until_next_run(schedule_time, tz_name=tz_name)
 
     def start(self, callback: Callable[[], None]) -> None:
         if self._running:
@@ -43,18 +66,19 @@ class SchedulerEngine:
     def _loop(self) -> None:
         while self._running:
             current_target_time = self.config.get_schedule_time()
+            current_tz = self.config.get_timezone()
             delay = self.get_seconds_until_next_run()
             start_target = time.time() + delay
             
             while self._running and time.time() < start_target:
-                # Check if schedule time changed dynamically
-                if self.config.get_schedule_time() != current_target_time:
+                # Check if schedule time or timezone changed dynamically
+                if self.config.get_schedule_time() != current_target_time or self.config.get_timezone() != current_tz:
                     break
                 remaining = start_target - time.time()
                 time.sleep(min(0.5, max(0.001, remaining)))
             
-            # If target changed, re-evaluate delay
-            if self.config.get_schedule_time() != current_target_time:
+            # If target or timezone changed, re-evaluate delay
+            if self.config.get_schedule_time() != current_target_time or self.config.get_timezone() != current_tz:
                 continue
             
             if self._running and self._callback:

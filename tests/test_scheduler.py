@@ -100,3 +100,32 @@ def test_scheduler_engine_callback_error_handling(tmp_path, monkeypatch, capsys)
     assert success is True
     captured = capsys.readouterr()
     assert "[Scheduler] Error during callback execution: Test error in callback" in captured.out
+
+
+def test_calculate_seconds_until_next_run_timezone_utc():
+    # 15:00 UTC, target 23:00 UTC -> exactly 8 hours = 28800s
+    now_utc = datetime(2026, 10, 28, 15, 0, 0)
+    secs = calculate_seconds_until_next_run("23:00", tz_name="UTC", now=now_utc)
+    assert secs == 28800.0
+
+
+def test_calculate_seconds_until_next_run_timezone_rollover():
+    # 23:30 UTC, target 23:00 UTC -> rolls to next day = 23.5 hours = 84600s
+    now_utc = datetime(2026, 10, 28, 23, 30, 0)
+    secs = calculate_seconds_until_next_run("23:00", tz_name="UTC", now=now_utc)
+    assert secs == 84600.0
+
+
+def test_scheduler_engine_uses_config_timezone(tmp_path, monkeypatch):
+    test_cfg = tmp_path / "config.json"
+    monkeypatch.setattr("tiktok_bot.config.get_config_path", lambda: test_cfg)
+    cfg = ConfigManager()
+    cfg.set_schedule_time("23:00")
+    cfg.set_timezone("UTC")
+    
+    engine = SchedulerEngine(cfg)
+    now_utc = datetime(2026, 10, 28, 10, 0, 0)
+    with monkeypatch.context() as m:
+        m.setattr("tiktok_bot.scheduler.calculate_seconds_until_next_run", 
+                  lambda t, tz_name="local", now=None: 12345.0 if tz_name == "UTC" else 0.0)
+        assert engine.get_seconds_until_next_run() == 12345.0

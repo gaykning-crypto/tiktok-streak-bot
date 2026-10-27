@@ -48,7 +48,7 @@ def main():
 
     def on_scheduled_run():
         app.log("Scheduled streak run triggered by timer.")
-        engine.dispatch_streaks_to_targets(log_callback=app.log)
+        app.trigger_scheduled_run()
 
     scheduler.start(on_scheduled_run)
 

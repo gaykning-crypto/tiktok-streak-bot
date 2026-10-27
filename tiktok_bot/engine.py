@@ -1,8 +1,10 @@
 """Playwright Automation Engine for TikTok Direct Messaging and Streaks."""
 import os
+import re
 import subprocess
 import sys
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import List, Dict, Any, Callable, Optional
 from playwright.sync_api import sync_playwright
@@ -27,13 +29,13 @@ class TikTokEngine:
         has_cookies = False
         try:
             has_cookies = cookies_file.exists() and cookies_file.stat().st_size > 0
-        except OSError:
+        except (OSError, Exception):
             has_cookies = False
 
         has_storage = False
         try:
             has_storage = storage_state.exists() and storage_state.stat().st_size > 0
-        except OSError:
+        except (OSError, Exception):
             has_storage = False
 
         return has_cookies or has_storage
@@ -52,11 +54,16 @@ class TikTokEngine:
         if not browser_installed:
             if log_callback:
                 log_callback("Downloading Playwright browser components (one-time setup)...")
-            subprocess.run(
-                [sys.executable, "-m", "playwright", "install", "chromium"],
-                env=os.environ,
-                check=False
-            )
+            try:
+                from playwright._impl._driver import compute_driver_executable
+                node, cli = compute_driver_executable()
+                subprocess.run([node, cli, "install", "chromium"], env=os.environ, check=False)
+            except Exception:
+                subprocess.run(
+                    [sys.executable, "-m", "playwright", "install", "chromium"],
+                    env=os.environ,
+                    check=False
+                )
 
     def open_interactive_login(self, log_callback: Optional[Callable[[str], None]] = None) -> bool:
         """Open a visible browser session for the user to log in manually."""
@@ -85,13 +92,14 @@ class TikTokEngine:
                     
                     url = str(page.url).lower() if getattr(page, "url", None) else ""
                     if "login" not in url:
-                        avatar_visible = False
+                        positive_signal = False
                         try:
-                            avatar_visible = bool(page.locator("header a[href*='@']").is_visible())
+                            locator = page.locator("header a[href*='@'], [data-e2e='profile-icon'], div[data-e2e='chat-item']")
+                            positive_signal = bool(locator.first.is_visible())
                         except Exception:
-                            avatar_visible = False
+                            positive_signal = False
                         
-                        if "messages" in url or avatar_visible:
+                        if positive_signal:
                             authenticated = True
                             break
                 except Exception:
@@ -102,6 +110,13 @@ class TikTokEngine:
                         break
                 time.sleep(1.5)
             
+            if authenticated:
+                try:
+                    context.storage_state(path=str(self.profile_dir / "storage_state.json"))
+                except Exception as e:
+                    if log_callback:
+                        log_callback(f"Warning: Failed to save storage state: {e}")
+
             try:
                 context.close()
             except Exception:
@@ -130,7 +145,10 @@ class TikTokEngine:
                     try:
                         text = item.inner_text().split("\n")[0].strip()
                         if text:
-                            results.append({"id": f"chat_{idx}", "name": text})
+                            clean_id = re.sub(r'\W+', '_', text.strip().lower()).strip('_')
+                            if not clean_id:
+                                clean_id = f"contact_{idx}"
+                            results.append({"id": f"chat_{clean_id}", "name": text})
                     except Exception:
                         continue
             except Exception as e:
@@ -142,7 +160,7 @@ class TikTokEngine:
                     pass
         return results
 
-    def dispatch_streaks_to_targets(self, log_callback: Optional[Callable[[str], None]] = None) -> Dict[str, bool]:
+    def dispatch_streaks_to_targets(self, force: bool = False, log_callback: Optional[Callable[[str], None]] = None) -> Dict[str, bool]:
         """Dispatch streak messages to all enabled targets."""
         targets = self.config.get_friend_targets()
         enabled_targets = {k: v for k, v in targets.items() if v.get("enabled", True)}
@@ -156,6 +174,10 @@ class TikTokEngine:
             enabled_targets = self.config.get_friend_targets()
 
         results = {}
+        today = datetime.now().strftime("%Y-%m-%d")
+        is_sequential = (self.config.get_message_mode() == "sequential")
+        sequential_msg = self.config.get_next_message() if is_sequential else None
+
         self.ensure_browser_installed(log_callback)
         with sync_playwright() as p:
             context = p.chromium.launch_persistent_context(
@@ -175,12 +197,18 @@ class TikTokEngine:
                 
                 for user_id, info in enabled_targets.items():
                     name = info.get("name", user_id)
-                    msg = self.config.get_next_message()
+                    last_sent = info.get("last_sent") or ""
+                    if not force and last_sent.startswith(today):
+                        if log_callback:
+                            log_callback(f"Already sent streak to {name} today. Skipping.")
+                        continue
+
+                    msg = sequential_msg if is_sequential else self.config.get_next_message()
                     if log_callback:
                         log_callback(f"Sending '{msg}' to {name}...")
                     
                     try:
-                        chat_elem = page.get_by_text(name, exact=False).first
+                        chat_elem = page.locator("[data-e2e='chat-item'], div[class*='DivItemContainer']").filter(has_text=name).first
                         if chat_elem.is_visible():
                             chat_elem.click()
                             time.sleep(0.3)

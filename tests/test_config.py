@@ -72,3 +72,32 @@ def test_random_message_mode(tmp_path, monkeypatch):
     cfg.set_custom_pool(["Msg1", "Msg2"])
     msg = cfg.get_next_message()
     assert msg in ["Msg1", "Msg2"]
+
+
+def test_config_manager_lock_and_thread_safety(tmp_path, monkeypatch):
+    import threading
+    test_cfg = tmp_path / "config.json"
+    monkeypatch.setattr("tiktok_bot.config.get_config_path", lambda: test_cfg)
+
+    cfg = ConfigManager()
+    assert hasattr(cfg, "_lock")
+
+    errors = []
+    def worker(worker_id):
+        try:
+            for i in range(25):
+                cfg.set_friend_target(f"user_{worker_id}_{i}", f"Friend_{worker_id}_{i}", True)
+                cfg.get_next_message()
+                cfg.record_streak_sent(f"user_{worker_id}_{i}")
+        except Exception as e:
+            errors.append(e)
+
+    threads = [threading.Thread(target=worker, args=(t,)) for t in range(5)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert len(errors) == 0
+    targets = cfg.get_friend_targets()
+    assert len(targets) == 125
