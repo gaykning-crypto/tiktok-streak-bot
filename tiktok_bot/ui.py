@@ -25,6 +25,7 @@ class MonochromeApp(ctk.CTk):
         self.configure(fg_color=BG_DARK)
 
         self._filter_text = ""
+        self._is_busy = False
         self._build_header()
         self._build_tabs()
         self._build_console()
@@ -241,8 +242,13 @@ class MonochromeApp(ctk.CTk):
 
     def _save_schedule(self):
         t = self.time_entry.get().strip()
-        self.config.set_schedule_time(t)
-        self.log(f"Schedule updated to {t}")
+        parts = t.split(":")
+        if len(parts) != 2 or not (parts[0].isdigit() and parts[1].isdigit()) or not (0 <= int(parts[0]) <= 23 and 0 <= int(parts[1]) <= 59):
+            self.log("Invalid time format. Please use 24h format (e.g. 23:00 or 08:30).")
+            return
+        formatted = f"{int(parts[0]):02d}:{int(parts[1]):02d}"
+        self.config.set_schedule_time(formatted)
+        self.log(f"Schedule updated to {formatted}")
 
     def _save_pool(self):
         text = self.pool_box.get("1.0", "end").strip()
@@ -251,41 +257,61 @@ class MonochromeApp(ctk.CTk):
         self.log(f"Saved {len(lines)} custom message templates.")
 
     def _trigger_login(self):
+        if self._is_busy:
+            self.log("An operation is already in progress. Please wait.")
+            return
+        self._is_busy = True
         threading.Thread(target=self._run_login, daemon=True).start()
 
     def _run_login(self):
-        self.log("Opening login window...")
-        ok = self.engine.open_interactive_login(log_callback=self.log)
         try:
+            self.log("Opening login window...")
+            ok = self.engine.open_interactive_login(log_callback=self.log)
             if self.winfo_exists():
                 self.after(0, self._update_status_indicator)
-        except Exception:
-            pass
+        except Exception as e:
+            self.log(f"Login error: {e}")
+        finally:
+            self._is_busy = False
 
     def _refresh_friends(self):
+        if self._is_busy:
+            self.log("An operation is already in progress. Please wait.")
+            return
+        self._is_busy = True
         threading.Thread(target=self._run_refresh_friends, daemon=True).start()
 
     def _run_refresh_friends(self):
-        self.log("Fetching chat conversations from TikTok...")
-        convs = self.engine.fetch_conversations()
-        for c in convs:
-            self.config.set_friend_target(c["id"], c["name"], True)
         try:
+            self.log("Fetching chat conversations from TikTok...")
+            convs = self.engine.fetch_conversations()
+            existing = self.config.get_friend_targets()
+            for c in convs:
+                prev_enabled = existing.get(c["id"], {}).get("enabled", True)
+                self.config.set_friend_target(c["id"], c["name"], prev_enabled)
             if self.winfo_exists():
                 self.after(0, self._populate_friends_list)
-        except Exception:
-            pass
-        self.log(f"Loaded {len(convs)} contacts.")
+            self.log(f"Loaded {len(convs)} contacts.")
+        except Exception as e:
+            self.log(f"Fetch error: {e}")
+        finally:
+            self._is_busy = False
 
     def _trigger_run_now(self):
+        if self._is_busy:
+            self.log("An operation is already in progress. Please wait.")
+            return
+        self._is_busy = True
         threading.Thread(target=self._run_streaks, daemon=True).start()
 
     def _run_streaks(self):
-        self.log("Starting streak dispatch...")
-        self.engine.dispatch_streaks_to_targets(log_callback=self.log)
         try:
+            self.log("Starting streak dispatch...")
+            self.engine.dispatch_streaks_to_targets(log_callback=self.log)
             if self.winfo_exists():
                 self.after(0, self._populate_friends_list)
-        except Exception:
-            pass
-        self.log("Streak dispatch complete.")
+            self.log("Streak dispatch complete.")
+        except Exception as e:
+            self.log(f"Dispatch error: {e}")
+        finally:
+            self._is_busy = False
