@@ -1,7 +1,9 @@
 """Playwright Automation Engine for TikTok Direct Messaging and Streaks."""
 import os
+import subprocess
 import sys
 import time
+from pathlib import Path
 from typing import List, Dict, Any, Callable, Optional
 from playwright.sync_api import sync_playwright
 from tiktok_bot.paths import get_browser_profile_dir, get_browsers_dir
@@ -18,26 +20,43 @@ class TikTokEngine:
         os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(self.browsers_dir)
 
     def is_authenticated(self) -> bool:
-        """Check if browser profile contains stored storage state or cookies."""
+        """Check if browser profile contains stored storage state or non-empty cookies."""
         cookies_file = self.profile_dir / "Default" / "Network" / "Cookies"
         storage_state = self.profile_dir / "storage_state.json"
-        return cookies_file.exists() or storage_state.exists() or (self.profile_dir / "Default").exists()
+        
+        has_cookies = False
+        try:
+            has_cookies = cookies_file.exists() and cookies_file.stat().st_size > 0
+        except OSError:
+            has_cookies = False
+
+        has_storage = False
+        try:
+            has_storage = storage_state.exists() and storage_state.stat().st_size > 0
+        except OSError:
+            has_storage = False
+
+        return has_cookies or has_storage
 
     def ensure_browser_installed(self, log_callback: Optional[Callable[[str], None]] = None) -> None:
         """Verify Playwright chromium browser is installed or download it."""
+        browser_installed = False
         try:
             with sync_playwright() as p:
-                _ = p.chromium.executable_path
+                exec_path = p.chromium.executable_path
+                if exec_path and Path(exec_path).exists():
+                    browser_installed = True
         except Exception:
+            browser_installed = False
+
+        if not browser_installed:
             if log_callback:
                 log_callback("Downloading Playwright browser components (one-time setup)...")
-            from playwright.__main__ import main as pw_main
-            old_argv = sys.argv
-            try:
-                sys.argv = ["playwright", "install", "chromium"]
-                pw_main()
-            finally:
-                sys.argv = old_argv
+            subprocess.run(
+                [sys.executable, "-m", "playwright", "install", "chromium"],
+                env=os.environ,
+                check=False
+            )
 
     def open_interactive_login(self, log_callback: Optional[Callable[[str], None]] = None) -> bool:
         """Open a visible browser session for the user to log in manually."""
@@ -52,7 +71,7 @@ class TikTokEngine:
                 headless=False,
                 args=["--disable-blink-features=AutomationControlled"]
             )
-            page = context.new_page()
+            page = context.pages[0] if context.pages else context.new_page()
             page.goto(TIKTOK_MESSAGES_URL)
             
             if log_callback:
@@ -63,10 +82,18 @@ class TikTokEngine:
                 try:
                     if callable(getattr(page, "is_closed", None)) and page.is_closed() is True:
                         break
-                    # If messages URL loaded or avatar/profile header present
-                    if "messages" in str(page.url) or page.locator("header a[href*='@']").is_visible():
-                        authenticated = True
-                        break
+                    
+                    url = str(page.url).lower() if getattr(page, "url", None) else ""
+                    if "login" not in url:
+                        avatar_visible = False
+                        try:
+                            avatar_visible = bool(page.locator("header a[href*='@']").is_visible())
+                        except Exception:
+                            avatar_visible = False
+                        
+                        if "messages" in url or avatar_visible:
+                            authenticated = True
+                            break
                 except Exception:
                     try:
                         if callable(getattr(page, "is_closed", None)) and page.is_closed() is True:
@@ -94,7 +121,7 @@ class TikTokEngine:
                 headless=True,
                 args=["--disable-blink-features=AutomationControlled"]
             )
-            page = context.new_page()
+            page = context.pages[0] if context.pages else context.new_page()
             try:
                 page.goto(TIKTOK_MESSAGES_URL, timeout=30000)
                 page.wait_for_selector("[data-e2e='chat-item'], div[class*='DivItemContainer']", timeout=15000)
@@ -136,10 +163,15 @@ class TikTokEngine:
                 headless=True,
                 args=["--disable-blink-features=AutomationControlled"]
             )
-            page = context.new_page()
+            page = context.pages[0] if context.pages else context.new_page()
             try:
                 page.goto(TIKTOK_MESSAGES_URL, timeout=30000)
                 page.wait_for_load_state("domcontentloaded")
+                try:
+                    page.wait_for_selector("[data-e2e='chat-item'], div[class*='DivItemContainer']", timeout=15000)
+                except Exception as e:
+                    if log_callback:
+                        log_callback(f"Warning: Waiting for chat list selector timed out: {e}")
                 
                 for user_id, info in enabled_targets.items():
                     name = info.get("name", user_id)
@@ -148,7 +180,7 @@ class TikTokEngine:
                         log_callback(f"Sending '{msg}' to {name}...")
                     
                     try:
-                        chat_elem = page.locator(f"text='{name}'").first
+                        chat_elem = page.get_by_text(name, exact=False).first
                         if chat_elem.is_visible():
                             chat_elem.click()
                             time.sleep(0.3)
