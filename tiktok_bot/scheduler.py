@@ -30,6 +30,8 @@ class SchedulerEngine:
         return calculate_seconds_until_next_run(schedule_time)
 
     def start(self, callback: Callable[[], None]) -> None:
+        if self._running:
+            return
         self._callback = callback
         self._running = True
         self._thread = threading.Thread(target=self._loop, daemon=True)
@@ -40,12 +42,20 @@ class SchedulerEngine:
 
     def _loop(self) -> None:
         while self._running:
+            current_target_time = self.config.get_schedule_time()
             delay = self.get_seconds_until_next_run()
-            # Sleep in small slices to respond quickly to stops or config changes
             start_target = time.time() + delay
+            
             while self._running and time.time() < start_target:
+                # Check if schedule time changed dynamically
+                if self.config.get_schedule_time() != current_target_time:
+                    break
                 remaining = start_target - time.time()
                 time.sleep(min(0.5, max(0.001, remaining)))
+            
+            # If target changed, re-evaluate delay
+            if self.config.get_schedule_time() != current_target_time:
+                continue
             
             if self._running and self._callback:
                 try:
