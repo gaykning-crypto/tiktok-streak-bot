@@ -59,9 +59,8 @@ flowchart TD
 ### 2.1 Component Breakdown
 
 1. **GUI Layer (`CustomTkinter`)**:
-   - Sleek dark gunmetal palette (`#121212`, `#1e1e1e`, `#2a2a2a`) with neon cyan (`#00F2FE`) and TikTok crimson (`#FE2C55`) accents.
-   - Floating cheat-menu aesthetic with rounded corners, custom toggles, and live status badges (`CONNECTED`, `IDLE`, `SENDING...`, `SCHEDULED`).
-   - System tray integration (`pystray`) allowing the app to minimize quietly into the Windows taskbar tray.
+   - Clean, minimalist monochrome / black-and-white utilitarian aesthetic (crisp high-contrast black, white, and subtle dark grays; clean structured layouts reminiscent of classic, no-nonsense utility dashboards). No distracting neon glows or vibrant color clutter.
+   - Utilitarian layout with clear panels, borders, status pills (`[CONNECTED]`, `[IDLE]`, `[SENDING...]`, `[SCHEDULED]`), and system tray integration (`pystray`) allowing the app to minimize quietly into the Windows taskbar tray.
 
 2. **Automation Layer (`Playwright`)**:
    - Operates against `https://www.tiktok.com/messages`.
