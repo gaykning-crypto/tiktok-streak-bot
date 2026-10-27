@@ -1,0 +1,83 @@
+# tests/test_ui_smoke.py
+import pytest
+from unittest.mock import MagicMock
+from tiktok_bot.config import ConfigManager
+from tiktok_bot.engine import TikTokEngine
+from tiktok_bot.scheduler import SchedulerEngine
+
+def test_theme_constants():
+    from tiktok_bot import theme
+    assert theme.BG_DARK == "#121212"
+    assert theme.TEXT_WHITE == "#FFFFFF"
+    assert theme.BORDER_COLOR == "#333333"
+    assert theme.PANEL_BG == "#1A1A1A"
+    assert theme.BUTTON_WHITE == "#EDEDED"
+
+def test_ui_import_and_helpers():
+    import tiktok_bot.ui
+    assert hasattr(tiktok_bot.ui, "MonochromeApp")
+
+def test_monochrome_app_instantiation_and_features():
+    mock_config = MagicMock(spec=ConfigManager)
+    mock_config.get_schedule_time.return_value = "23:00"
+    mock_config.get_message_mode.return_value = "default"
+    mock_config.get_custom_pool.return_value = ["🔥", "Streak test"]
+    mock_config.get_friend_targets.return_value = {
+        "user_1": {"name": "Bob", "enabled": True, "last_sent": "2026-10-27T21:00:00"},
+        "user_2": {"name": "Alice", "enabled": False, "last_sent": None}
+    }
+
+    mock_engine = MagicMock(spec=TikTokEngine)
+    mock_engine.is_authenticated.return_value = True
+
+    mock_scheduler = MagicMock(spec=SchedulerEngine)
+    mock_scheduler.get_seconds_until_next_run.return_value = 7200
+
+    from tiktok_bot.ui import MonochromeApp
+    app = MonochromeApp(mock_config, mock_engine, mock_scheduler)
+    try:
+        assert "TIKTOK STREAK AUTOMATOR" in app.title()
+        assert hasattr(app, "tabview")
+        assert hasattr(app, "log_box")
+
+        # Test status indicator
+        assert "[CONNECTED]" in app.status_badge.cget("text")
+
+        # Test log appending
+        app.log("Test log entry")
+        app.update()
+        log_content = app.log_box.get("1.0", "end")
+        assert "Test log entry" in log_content
+
+        # Test clearing log
+        app._clear_log()
+        assert app.log_box.get("1.0", "end").strip() == ""
+
+        # Test friend filtering
+        app._filter_text = "alice"
+        app._populate_friends_list()
+
+        # Test bulk toggle
+        app._bulk_toggle_friends(True)
+        assert mock_config.set_friend_target.called
+
+        # Test save schedule
+        app.time_entry.delete(0, "end")
+        app.time_entry.insert(0, "22:30")
+        app._save_schedule()
+        mock_config.set_schedule_time.assert_called_with("22:30")
+
+        # Test save pool
+        app.pool_box.delete("1.0", "end")
+        app.pool_box.insert("1.0", "Line 1\nLine 2")
+        app._save_pool()
+        mock_config.set_custom_pool.assert_called_with(["Line 1", "Line 2"])
+
+        # Test disconnected status
+        mock_engine.is_authenticated.return_value = False
+        app._update_status_indicator()
+        assert "[DISCONNECTED]" in app.status_badge.cget("text")
+
+    finally:
+        app.withdraw()
+        app.destroy()

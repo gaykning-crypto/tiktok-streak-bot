@@ -1,0 +1,291 @@
+"""Monochrome Utilitarian UI Console for TikTok Streak Automator."""
+import threading
+import customtkinter as ctk
+from typing import Optional
+from tiktok_bot.theme import (
+    BG_DARK, PANEL_BG, BORDER_COLOR, TEXT_WHITE, TEXT_MUTED, ACTIVE_BG,
+    BUTTON_WHITE, BUTTON_WHITE_HOVER, FONT_MONO, FONT_HEADING, FONT_TITLE
+)
+from tiktok_bot.config import ConfigManager
+from tiktok_bot.engine import TikTokEngine
+from tiktok_bot.scheduler import SchedulerEngine
+
+ctk.set_appearance_mode("dark")
+
+class MonochromeApp(ctk.CTk):
+    def __init__(self, config_manager: ConfigManager, engine: TikTokEngine, scheduler: SchedulerEngine):
+        super().__init__()
+        self.config = config_manager
+        self.engine = engine
+        self.scheduler = scheduler
+
+        self.title("TIKTOK STREAK AUTOMATOR // UTILITY CONSOLE")
+        self.geometry("860x680")
+        self.minsize(760, 580)
+        self.configure(fg_color=BG_DARK)
+
+        self._filter_text = ""
+        self._build_header()
+        self._build_tabs()
+        self._build_console()
+
+        self._update_status_indicator()
+        self._refresh_countdown()
+
+    def _build_header(self):
+        header_frame = ctk.CTkFrame(self, fg_color=PANEL_BG, corner_radius=0, border_width=1, border_color=BORDER_COLOR)
+        header_frame.pack(fill="x", padx=10, pady=(10, 5))
+
+        title = ctk.CTkLabel(header_frame, text="TIKTOK STREAK AUTOMATOR", font=FONT_TITLE, text_color=TEXT_WHITE)
+        title.pack(side="left", padx=15, pady=10)
+
+        self.status_badge = ctk.CTkLabel(header_frame, text="[CHECKING...]", font=FONT_MONO, text_color=TEXT_MUTED)
+        self.status_badge.pack(side="left", padx=10)
+
+        self.countdown_label = ctk.CTkLabel(header_frame, text="Next: --:--:--", font=FONT_MONO, text_color=TEXT_WHITE)
+        self.countdown_label.pack(side="right", padx=15)
+
+        run_btn = ctk.CTkButton(
+            header_frame, text="⚡ RUN NOW", font=FONT_HEADING, fg_color=BUTTON_WHITE, text_color=BG_DARK,
+            hover_color=BUTTON_WHITE_HOVER, corner_radius=2, height=30, width=110, command=self._trigger_run_now
+        )
+        run_btn.pack(side="right", padx=10)
+
+        login_btn = ctk.CTkButton(
+            header_frame, text="CONNECT TIKTOK", font=FONT_HEADING, fg_color=ACTIVE_BG, text_color=TEXT_WHITE,
+            hover_color="#383838", border_width=1, border_color=BORDER_COLOR, corner_radius=2, height=30, command=self._trigger_login
+        )
+        login_btn.pack(side="right", padx=5)
+
+    def _build_tabs(self):
+        self.tabview = ctk.CTkTabview(self, fg_color=PANEL_BG, border_width=1, border_color=BORDER_COLOR)
+        self.tabview.pack(fill="both", expand=True, padx=10, pady=5)
+
+        self.tab_schedule = self.tabview.add("SCHEDULE & CONFIG")
+        self.tab_friends = self.tabview.add("FRIENDS / TARGETS")
+        self.tab_messages = self.tabview.add("MESSAGE TEMPLATES")
+
+        self._build_schedule_tab()
+        self._build_friends_tab()
+        self._build_messages_tab()
+
+    def _build_schedule_tab(self):
+        frame = self.tab_schedule
+        ctk.CTkLabel(frame, text="DAILY RUN TIME (24h format)", font=FONT_HEADING, text_color=TEXT_WHITE).pack(anchor="w", padx=15, pady=(15, 2))
+        
+        self.time_entry = ctk.CTkEntry(frame, font=FONT_MONO, width=140, fg_color=BG_DARK, border_color=BORDER_COLOR)
+        self.time_entry.insert(0, self.config.get_schedule_time())
+        self.time_entry.pack(anchor="w", padx=15, pady=(0, 10))
+
+        save_btn = ctk.CTkButton(frame, text="SAVE SCHEDULE", font=FONT_MONO, fg_color=ACTIVE_BG, text_color=TEXT_WHITE, border_width=1, border_color=BORDER_COLOR, command=self._save_schedule)
+        save_btn.pack(anchor="w", padx=15, pady=5)
+
+        info_box = ctk.CTkFrame(frame, fg_color=BG_DARK, border_width=1, border_color=BORDER_COLOR)
+        info_box.pack(fill="x", padx=15, pady=15)
+        
+        ctk.CTkLabel(info_box, text="[AUTO-CONFIG DEFAULTS]", font=FONT_HEADING, text_color=TEXT_WHITE).pack(anchor="w", padx=10, pady=(10, 4))
+        ctk.CTkLabel(info_box, text="• If unconfigured, the app automatically dispatches streaks at 23:00 (11:00 PM) before midnight.", font=FONT_MONO, text_color=TEXT_MUTED).pack(anchor="w", padx=10, pady=2)
+        ctk.CTkLabel(info_box, text="• Scheduling runs strictly on local system clock with zero drift.", font=FONT_MONO, text_color=TEXT_MUTED).pack(anchor="w", padx=10, pady=2)
+        ctk.CTkLabel(info_box, text="• Fast direct message sending is enabled (zero artificial delay).", font=FONT_MONO, text_color=TEXT_MUTED).pack(anchor="w", padx=10, pady=(2, 10))
+
+    def _build_friends_tab(self):
+        frame = self.tab_friends
+        top_bar = ctk.CTkFrame(frame, fg_color="transparent")
+        top_bar.pack(fill="x", padx=10, pady=5)
+
+        fetch_btn = ctk.CTkButton(top_bar, text="FETCH FROM TIKTOK INBOX", font=FONT_MONO, fg_color=ACTIVE_BG, text_color=TEXT_WHITE, border_width=1, border_color=BORDER_COLOR, command=self._refresh_friends)
+        fetch_btn.pack(side="left", padx=(0, 10))
+
+        select_all_btn = ctk.CTkButton(top_bar, text="SELECT ALL", font=FONT_MONO, width=90, fg_color=ACTIVE_BG, text_color=TEXT_WHITE, border_width=1, border_color=BORDER_COLOR, command=lambda: self._bulk_toggle_friends(True))
+        select_all_btn.pack(side="left", padx=5)
+
+        deselect_btn = ctk.CTkButton(top_bar, text="DESELECT ALL", font=FONT_MONO, width=100, fg_color=ACTIVE_BG, text_color=TEXT_WHITE, border_width=1, border_color=BORDER_COLOR, command=lambda: self._bulk_toggle_friends(False))
+        deselect_btn.pack(side="left", padx=5)
+
+        self.search_entry = ctk.CTkEntry(top_bar, placeholder_text="Filter friends...", font=FONT_MONO, width=160, fg_color=BG_DARK, border_color=BORDER_COLOR)
+        self.search_entry.pack(side="right")
+        self.search_entry.bind("<KeyRelease>", self._on_filter_changed)
+
+        self.friends_scroll = ctk.CTkScrollableFrame(frame, fg_color=BG_DARK, border_width=1, border_color=BORDER_COLOR)
+        self.friends_scroll.pack(fill="both", expand=True, padx=10, pady=5)
+        self._populate_friends_list()
+
+    def _on_filter_changed(self, event=None):
+        self._filter_text = self.search_entry.get().strip().lower()
+        self._populate_friends_list()
+
+    def _bulk_toggle_friends(self, enabled: bool):
+        targets = self.config.get_friend_targets()
+        for uid, info in targets.items():
+            self.config.set_friend_target(uid, info.get("name", uid), enabled)
+        self._populate_friends_list()
+        status_text = "Selected all" if enabled else "Deselected all"
+        self.log(f"{status_text} friends.")
+
+    def _populate_friends_list(self):
+        try:
+            if not self.winfo_exists():
+                return
+        except Exception:
+            return
+
+        for widget in self.friends_scroll.winfo_children():
+            widget.destroy()
+
+        targets = self.config.get_friend_targets()
+        if not targets:
+            ctk.CTkLabel(self.friends_scroll, text="No friends loaded yet. Click 'FETCH FROM TIKTOK INBOX' or run streak.", font=FONT_MONO, text_color=TEXT_MUTED).pack(pady=20)
+            return
+
+        for uid, info in targets.items():
+            name = info.get("name", uid)
+            if self._filter_text and self._filter_text not in name.lower():
+                continue
+
+            row = ctk.CTkFrame(self.friends_scroll, fg_color=PANEL_BG, border_width=1, border_color=BORDER_COLOR)
+            row.pack(fill="x", pady=2, padx=5)
+
+            var = ctk.BooleanVar(value=info.get("enabled", True))
+            cb = ctk.CTkCheckBox(row, text=name, variable=var, font=FONT_MONO, text_color=TEXT_WHITE,
+                                command=lambda u=uid, n=name, v=var: self.config.set_friend_target(u, n, v.get()))
+            cb.pack(side="left", padx=10, pady=5)
+
+            last = info.get("last_sent")
+            status = f"Last: {last[:16]}" if last else "Not sent today"
+            ctk.CTkLabel(row, text=status, font=FONT_MONO, text_color=TEXT_MUTED).pack(side="right", padx=10)
+
+    def _build_messages_tab(self):
+        frame = self.tab_messages
+        ctk.CTkLabel(frame, text="MESSAGE DISPATCH MODE", font=FONT_HEADING, text_color=TEXT_WHITE).pack(anchor="w", padx=15, pady=(15, 5))
+
+        self.mode_var = ctk.StringVar(value=self.config.get_message_mode())
+        
+        for mode, desc in [("default", "Default Classic (Always sends '🔥')"),
+                           ("random", "Random Pool (Picks randomly from custom list)"),
+                           ("sequential", "Sequential Order (Cycles in order each day)")]:
+            rb = ctk.CTkRadioButton(frame, text=desc, variable=self.mode_var, value=mode, font=FONT_MONO, text_color=TEXT_WHITE,
+                                    command=lambda: self.config.set_message_mode(self.mode_var.get()))
+            rb.pack(anchor="w", padx=20, pady=4)
+
+        ctk.CTkLabel(frame, text="CUSTOM MESSAGE POOL (one template per line)", font=FONT_HEADING, text_color=TEXT_WHITE).pack(anchor="w", padx=15, pady=(15, 5))
+        self.pool_box = ctk.CTkTextbox(frame, font=FONT_MONO, height=120, fg_color=BG_DARK, border_width=1, border_color=BORDER_COLOR)
+        self.pool_box.pack(fill="x", padx=15, pady=5)
+        self.pool_box.insert("1.0", "\n".join(self.config.get_custom_pool()))
+
+        save_pool_btn = ctk.CTkButton(frame, text="SAVE CUSTOM POOL", font=FONT_MONO, fg_color=ACTIVE_BG, text_color=TEXT_WHITE, border_width=1, border_color=BORDER_COLOR, command=self._save_pool)
+        save_pool_btn.pack(anchor="w", padx=15, pady=5)
+
+    def _build_console(self):
+        console_frame = ctk.CTkFrame(self, fg_color=PANEL_BG, corner_radius=0, border_width=1, border_color=BORDER_COLOR)
+        console_frame.pack(fill="x", padx=10, pady=(5, 10))
+
+        top = ctk.CTkFrame(console_frame, fg_color="transparent")
+        top.pack(fill="x", padx=10, pady=(5, 0))
+
+        ctk.CTkLabel(top, text="ACTIVITY LOG", font=FONT_MONO, text_color=TEXT_MUTED).pack(side="left")
+        clear_btn = ctk.CTkButton(top, text="CLEAR", font=FONT_MONO, width=60, height=20, fg_color=BG_DARK, text_color=TEXT_MUTED, border_width=1, border_color=BORDER_COLOR, command=self._clear_log)
+        clear_btn.pack(side="right")
+
+        self.log_box = ctk.CTkTextbox(console_frame, font=FONT_MONO, height=120, fg_color=BG_DARK, border_width=1, border_color=BORDER_COLOR, text_color=TEXT_WHITE)
+        self.log_box.pack(fill="x", padx=10, pady=5)
+
+    def log(self, message: str):
+        try:
+            if not self.winfo_exists():
+                return
+            self.after(0, lambda: self._append_log(message))
+        except Exception:
+            pass
+
+    def _append_log(self, message: str):
+        try:
+            if not self.winfo_exists():
+                return
+            self.log_box.insert("end", f"> {message}\n")
+            self.log_box.see("end")
+        except Exception:
+            pass
+
+    def _clear_log(self):
+        try:
+            if not self.winfo_exists():
+                return
+            self.log_box.delete("1.0", "end")
+        except Exception:
+            pass
+
+    def _update_status_indicator(self):
+        try:
+            if not self.winfo_exists():
+                return
+            auth = self.engine.is_authenticated()
+            if auth:
+                self.status_badge.configure(text="[CONNECTED]", text_color="#FFFFFF")
+            else:
+                self.status_badge.configure(text="[DISCONNECTED]", text_color="#888888")
+        except Exception:
+            pass
+
+    def _refresh_countdown(self):
+        try:
+            if not self.winfo_exists():
+                return
+            secs = int(self.scheduler.get_seconds_until_next_run())
+            hours = secs // 3600
+            mins = (secs % 3600) // 60
+            s = secs % 60
+            self.countdown_label.configure(text=f"Next: {hours:02d}:{mins:02d}:{s:02d}")
+            self.after(1000, self._refresh_countdown)
+        except Exception:
+            pass
+
+    def _save_schedule(self):
+        t = self.time_entry.get().strip()
+        self.config.set_schedule_time(t)
+        self.log(f"Schedule updated to {t}")
+
+    def _save_pool(self):
+        text = self.pool_box.get("1.0", "end").strip()
+        lines = [line.strip() for line in text.splitlines() if line.strip()]
+        self.config.set_custom_pool(lines)
+        self.log(f"Saved {len(lines)} custom message templates.")
+
+    def _trigger_login(self):
+        threading.Thread(target=self._run_login, daemon=True).start()
+
+    def _run_login(self):
+        self.log("Opening login window...")
+        ok = self.engine.open_interactive_login(log_callback=self.log)
+        try:
+            if self.winfo_exists():
+                self.after(0, self._update_status_indicator)
+        except Exception:
+            pass
+
+    def _refresh_friends(self):
+        threading.Thread(target=self._run_refresh_friends, daemon=True).start()
+
+    def _run_refresh_friends(self):
+        self.log("Fetching chat conversations from TikTok...")
+        convs = self.engine.fetch_conversations()
+        for c in convs:
+            self.config.set_friend_target(c["id"], c["name"], True)
+        try:
+            if self.winfo_exists():
+                self.after(0, self._populate_friends_list)
+        except Exception:
+            pass
+        self.log(f"Loaded {len(convs)} contacts.")
+
+    def _trigger_run_now(self):
+        threading.Thread(target=self._run_streaks, daemon=True).start()
+
+    def _run_streaks(self):
+        self.log("Starting streak dispatch...")
+        self.engine.dispatch_streaks_to_targets(log_callback=self.log)
+        try:
+            if self.winfo_exists():
+                self.after(0, self._populate_friends_list)
+        except Exception:
+            pass
+        self.log("Streak dispatch complete.")
