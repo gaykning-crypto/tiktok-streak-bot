@@ -291,3 +291,57 @@ class TikTokEngine:
                 except Exception:
                     pass
         return results
+
+    def send_single_test_message(self, user_id: str, message: str, name: str = "", log_callback: Optional[Callable[[str], None]] = None) -> bool:
+        """Send a single test message to a specific conversation to verify delivery."""
+        target_name = name or user_id
+        if log_callback:
+            log_callback(f"[TEST] Preparing test message '{message}' to {target_name}...")
+        
+        self.ensure_browser_installed(log_callback)
+        success = False
+        with sync_playwright() as p:
+            context = p.chromium.launch_persistent_context(
+                user_data_dir=str(self.profile_dir),
+                headless=True,
+                args=["--disable-blink-features=AutomationControlled"]
+            )
+            page = context.pages[0] if context.pages else context.new_page()
+            try:
+                page.goto(TIKTOK_MESSAGES_URL, timeout=30000)
+                page.wait_for_load_state("domcontentloaded")
+                try:
+                    page.wait_for_selector("[data-e2e='dm-new-conversation-item'], [data-e2e='chat-item']", timeout=15000)
+                except Exception:
+                    pass
+                
+                chat_elem = page.locator(f"[data-conv-id='{user_id}']").first
+                if not chat_elem.is_visible():
+                    chat_elem = page.locator("[data-e2e='dm-new-conversation-item'], [data-e2e='chat-item']").filter(has_text=target_name).first
+                
+                if chat_elem.is_visible():
+                    chat_elem.click()
+                    time.sleep(0.5)
+                    
+                    input_box = page.locator("div[data-e2e='dm-new-input-editor'] div[contenteditable='true'], div[contenteditable='true'], div[data-e2e='chat-input']").first
+                    input_box.focus()
+                    input_box.fill(message)
+                    input_box.press("Enter")
+                    time.sleep(1.0)
+                    
+                    self.config.record_streak_sent(user_id)
+                    success = True
+                    if log_callback:
+                        log_callback(f"[TEST] ✓ Test message '{message}' sent successfully to {target_name}!")
+                else:
+                    if log_callback:
+                        log_callback(f"[TEST] ✗ Could not find chat conversation for {target_name}")
+            except Exception as e:
+                if log_callback:
+                    log_callback(f"[TEST] ✗ Error sending test message: {e}")
+            finally:
+                try:
+                    context.close()
+                except Exception:
+                    pass
+        return success

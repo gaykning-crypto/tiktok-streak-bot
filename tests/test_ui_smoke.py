@@ -100,6 +100,17 @@ def test_monochrome_app_instantiation_and_features(tmp_path, monkeypatch):
             time.sleep(0.05)
         mock_engine.dispatch_streaks_to_targets.assert_called_with(force=False, log_callback=app.log)
 
+        # Test single test message trigger
+        mock_engine.send_single_test_message.return_value = True
+        mock_config.get_next_message.return_value = "🔥"
+        app._trigger_test_first_friend()
+        for _ in range(30):
+            app.update()
+            if not app._is_busy:
+                break
+            time.sleep(0.05)
+        mock_engine.send_single_test_message.assert_called_with(user_id="user_1", message="🔥", name="Bob", log_callback=app.log)
+
     finally:
         app.withdraw()
         app.destroy()

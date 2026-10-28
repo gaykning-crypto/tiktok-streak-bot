@@ -1,4 +1,5 @@
 """Monochrome Utilitarian UI Console for TikTok Streak Automator."""
+import queue
 import threading
 from datetime import datetime
 from typing import Optional
@@ -28,6 +29,8 @@ class MonochromeApp(ctk.CTk):
 
         self._filter_text = ""
         self._is_busy = False
+        self._action_queue = queue.Queue()
+        self._poll_ui_queue()
         self._build_header()
         self._build_tabs()
         self._build_console()
@@ -157,6 +160,13 @@ class MonochromeApp(ctk.CTk):
             status = f"Last: {last[:16]}" if last else "Not sent today"
             ctk.CTkLabel(row, text=status, font=FONT_MONO, text_color=TEXT_MUTED).pack(side="right", padx=10)
 
+            test_btn = ctk.CTkButton(
+                row, text="TEST SEND", font=FONT_MONO, width=80, height=22,
+                fg_color=ACTIVE_BG, text_color=TEXT_WHITE, border_width=1, border_color=BORDER_COLOR,
+                command=lambda u=uid, n=name: self._trigger_test_friend(u, n)
+            )
+            test_btn.pack(side="right", padx=6)
+
     def _build_messages_tab(self):
         frame = self.tab_messages
         ctk.CTkLabel(frame, text="MESSAGE DISPATCH MODE", font=FONT_HEADING, text_color=TEXT_WHITE).pack(anchor="w", padx=15, pady=(15, 5))
@@ -175,8 +185,14 @@ class MonochromeApp(ctk.CTk):
         self.pool_box.pack(fill="x", padx=15, pady=5)
         self.pool_box.insert("1.0", "\n".join(self.config.get_custom_pool()))
 
-        save_pool_btn = ctk.CTkButton(frame, text="SAVE CUSTOM POOL", font=FONT_MONO, fg_color=ACTIVE_BG, text_color=TEXT_WHITE, border_width=1, border_color=BORDER_COLOR, command=self._save_pool)
-        save_pool_btn.pack(anchor="w", padx=15, pady=5)
+        btn_row = ctk.CTkFrame(frame, fg_color="transparent")
+        btn_row.pack(anchor="w", padx=15, pady=5)
+
+        save_pool_btn = ctk.CTkButton(btn_row, text="SAVE CUSTOM POOL", font=FONT_MONO, fg_color=ACTIVE_BG, text_color=TEXT_WHITE, border_width=1, border_color=BORDER_COLOR, command=self._save_pool)
+        save_pool_btn.pack(side="left", padx=(0, 10))
+
+        test_msg_btn = ctk.CTkButton(btn_row, text="TEST SEND (1 FRIEND)", font=FONT_MONO, fg_color=ACTIVE_BG, text_color=TEXT_WHITE, border_width=1, border_color=BORDER_COLOR, command=self._trigger_test_first_friend)
+        test_msg_btn.pack(side="left")
 
     def _build_console(self):
         console_frame = ctk.CTkFrame(self, fg_color=PANEL_BG, corner_radius=0, border_width=1, border_color=BORDER_COLOR)
@@ -192,13 +208,31 @@ class MonochromeApp(ctk.CTk):
         self.log_box = ctk.CTkTextbox(console_frame, font=FONT_MONO, height=120, fg_color=BG_DARK, border_width=1, border_color=BORDER_COLOR, text_color=TEXT_WHITE)
         self.log_box.pack(fill="x", padx=10, pady=5)
 
-    def log(self, message: str):
+    def post_to_main(self, action):
+        """Thread-safe dispatch of UI actions to the main thread."""
+        self._action_queue.put(action)
+
+    def _poll_ui_queue(self):
         try:
-            if not self.winfo_exists():
-                return
-            self.after(0, lambda: self._append_log(message))
+            while not self._action_queue.empty():
+                action = self._action_queue.get_nowait()
+                try:
+                    action()
+                except Exception:
+                    pass
         except Exception:
             pass
+        try:
+            if self.winfo_exists():
+                self.after(50, self._poll_ui_queue)
+        except Exception:
+            pass
+
+    def log(self, message: str):
+        if threading.current_thread() is threading.main_thread():
+            self._append_log(message)
+        else:
+            self._action_queue.put(lambda: self._append_log(message))
 
     def _append_log(self, message: str):
         try:
@@ -288,8 +322,7 @@ class MonochromeApp(ctk.CTk):
         try:
             self.log("Opening login window...")
             ok = self.engine.open_interactive_login(log_callback=self.log)
-            if self.winfo_exists():
-                self.after(0, self._update_status_indicator)
+            self.post_to_main(self._update_status_indicator)
         except Exception as e:
             self.log(f"Login error: {e}")
         finally:
@@ -313,8 +346,7 @@ class MonochromeApp(ctk.CTk):
                 last_sent = existing.get(c["id"], {}).get("last_sent")
                 new_targets[c["id"]] = {"name": c["name"], "enabled": prev_enabled, "last_sent": last_sent}
             self.config.set_all_friend_targets(new_targets)
-            if self.winfo_exists():
-                self.after(0, self._populate_friends_list)
+            self.post_to_main(self._populate_friends_list)
             self.log(f"Loaded {len(convs)} direct message friends.")
         except Exception as e:
             self.log(f"Fetch error: {e}")
@@ -333,11 +365,7 @@ class MonochromeApp(ctk.CTk):
         try:
             self.log("Starting scheduled streak dispatch...")
             self.engine.dispatch_streaks_to_targets(force=False, log_callback=self.log)
-            try:
-                if self.winfo_exists():
-                    self.after(0, self._populate_friends_list)
-            except Exception:
-                pass
+            self.post_to_main(self._populate_friends_list)
             self.log("Scheduled streak dispatch complete.")
         except Exception as e:
             self.log(f"Scheduled dispatch error: {e}")
@@ -355,13 +383,45 @@ class MonochromeApp(ctk.CTk):
         try:
             self.log("Starting streak dispatch...")
             self.engine.dispatch_streaks_to_targets(force=True, log_callback=self.log)
-            try:
-                if self.winfo_exists():
-                    self.after(0, self._populate_friends_list)
-            except Exception:
-                pass
+            self.post_to_main(self._populate_friends_list)
             self.log("Streak dispatch complete.")
         except Exception as e:
             self.log(f"Dispatch error: {e}")
+        finally:
+            self._is_busy = False
+
+    def _trigger_test_first_friend(self):
+        if self._is_busy:
+            self.log("An operation is already in progress. Please wait.")
+            return
+        targets = self.config.get_friend_targets()
+        enabled = [(uid, info.get("name", uid)) for uid, info in targets.items() if info.get("enabled", True)]
+        if not enabled:
+            enabled = [(uid, info.get("name", uid)) for uid, info in targets.items()]
+        if not enabled:
+            self.log("No friends found. Please click 'FETCH FROM TIKTOK INBOX' in Friends tab first.")
+            return
+        uid, name = enabled[0]
+        self._trigger_test_friend(uid, name)
+
+    def _trigger_test_friend(self, user_id: str, name: str):
+        if self._is_busy:
+            self.log("An operation is already in progress. Please wait.")
+            return
+        self._is_busy = True
+        msg = self.config.get_next_message()
+        threading.Thread(target=self._run_test_friend, args=(user_id, name, msg), daemon=True).start()
+
+    def _run_test_friend(self, user_id: str, name: str, msg: str):
+        try:
+            self.log(f"Testing message send to {name}...")
+            ok = self.engine.send_single_test_message(user_id=user_id, message=msg, name=name, log_callback=self.log)
+            if ok:
+                self.log(f"Test message sent successfully to {name}.")
+                self.post_to_main(self._populate_friends_list)
+            else:
+                self.log(f"Failed to send test message to {name}.")
+        except Exception as e:
+            self.log(f"Test send error: {e}")
         finally:
             self._is_busy = False
