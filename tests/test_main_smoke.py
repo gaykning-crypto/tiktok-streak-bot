@@ -91,7 +91,8 @@ def test_main_execution_without_tray():
 def test_main_execution_with_tray():
     from tiktok_bot.main import main
 
-    with patch("tiktok_bot.main.ConfigManager") as mock_cfg, \
+    with patch("tiktok_bot.main.ensure_single_instance", return_value=None), \
+         patch("tiktok_bot.main.ConfigManager") as mock_cfg, \
          patch("tiktok_bot.main.TikTokEngine") as mock_eng, \
          patch("tiktok_bot.main.SchedulerEngine") as mock_sched, \
          patch("tiktok_bot.main.MonochromeApp") as mock_app, \
@@ -110,3 +111,20 @@ def test_main_execution_with_tray():
         mock_app_inst.mainloop.assert_called_once()
         mock_sched_inst.stop.assert_called_once()
         mock_tray_icon.stop.assert_called_once()
+
+
+def test_ensure_single_instance_prevents_duplicate():
+    import socket
+    from tiktok_bot.main import ensure_single_instance
+
+    # Bind first socket on a test port
+    test_port = 49299
+    s1 = ensure_single_instance(port=test_port)
+    assert s1 is not None
+
+    # Second call should attempt to connect and exit
+    with patch("sys.exit") as mock_exit:
+        s2 = ensure_single_instance(port=test_port)
+        mock_exit.assert_called_once_with(0)
+
+    s1.close()

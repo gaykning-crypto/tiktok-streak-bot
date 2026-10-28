@@ -1,11 +1,60 @@
 """Application Entrypoint & System Tray Integration for TikTok Streak Automator."""
 import os
+import socket
 import sys
 import threading
+from typing import Optional
 from tiktok_bot.config import ConfigManager
 from tiktok_bot.engine import TikTokEngine
 from tiktok_bot.scheduler import SchedulerEngine
 from tiktok_bot.ui import MonochromeApp
+
+SINGLE_INSTANCE_PORT = 49228
+
+
+def ensure_single_instance(port: int = SINGLE_INSTANCE_PORT) -> Optional[socket.socket]:
+    """Ensures only a single instance of the application runs.
+    If another instance is active, sends a wakeup signal to restore its window and exits.
+    """
+    server_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        server_sock.bind(("127.0.0.1", port))
+        server_sock.listen(1)
+        return server_sock
+    except OSError:
+        try:
+            client = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            client.settimeout(2.0)
+            client.connect(("127.0.0.1", port))
+            client.sendall(b"SHOW\n")
+            client.close()
+        except Exception:
+            pass
+        sys.exit(0)
+
+
+def start_instance_listener(server_sock: socket.socket, app):
+    """Listens for wakeup requests from duplicate launches to restore the window."""
+    def _listen():
+        while True:
+            try:
+                conn, _ = server_sock.accept()
+                data = conn.recv(1024)
+                conn.close()
+                if b"SHOW" in data:
+                    def _show():
+                        app.deiconify()
+                        app.lift()
+                        app.focus_force()
+                    if hasattr(app, "post_to_main"):
+                        app.post_to_main(_show)
+                    else:
+                        app.after(0, _show)
+            except Exception:
+                break
+
+    t = threading.Thread(target=_listen, daemon=True)
+    t.start()
 
 
 def create_tray_icon(app, scheduler):
@@ -40,11 +89,15 @@ def create_tray_icon(app, scheduler):
 
 
 def main():
+    server_sock = ensure_single_instance()
+
     config = ConfigManager()
     engine = TikTokEngine(config)
     scheduler = SchedulerEngine(config)
 
     app = MonochromeApp(config, engine, scheduler)
+    if server_sock:
+        start_instance_listener(server_sock, app)
 
     def on_scheduled_run():
         app.log("Scheduled streak run triggered by timer.")
@@ -66,6 +119,11 @@ def main():
     try:
         app.mainloop()
     finally:
+        if server_sock:
+            try:
+                server_sock.close()
+            except Exception:
+                pass
         scheduler.stop()
         if tray_icon:
             try:
