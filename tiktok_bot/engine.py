@@ -79,6 +79,15 @@ class TikTokEngine:
                 args=["--disable-blink-features=AutomationControlled"]
             )
             page = context.pages[0] if context.pages else context.new_page()
+            
+            # Unpause and handle OAuth popups (Facebook/Google/Apple login)
+            def handle_new_page(new_p):
+                try:
+                    new_p.bring_to_front()
+                except Exception:
+                    pass
+            context.on("page", handle_new_page)
+
             page.goto(TIKTOK_MESSAGES_URL)
             
             if log_callback:
@@ -108,7 +117,12 @@ class TikTokEngine:
                             break
                     except Exception:
                         break
-                time.sleep(1.5)
+                
+                # Use page.wait_for_timeout so Playwright services CDP events and unpauses popups
+                try:
+                    page.wait_for_timeout(1000)
+                except Exception:
+                    time.sleep(1.0)
             
             if authenticated:
                 try:
