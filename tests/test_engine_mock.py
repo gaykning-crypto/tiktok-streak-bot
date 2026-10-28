@@ -150,12 +150,14 @@ def test_fetch_conversations_mocked(tmp_path, monkeypatch):
     mock_page = MagicMock()
     item1 = MagicMock()
     item1.inner_text.return_value = "Alice\nLast message preview"
-    item1.locator.return_value.first.is_visible.return_value = False
+    item1.locator.return_value.first.is_visible.return_value = True
+    item1.locator.return_value.first.inner_text.return_value = "Alice"
     item1.get_attribute.return_value = "chat_alice"
 
     item2 = MagicMock()
     item2.inner_text.return_value = "Bob\nStreak!"
-    item2.locator.return_value.first.is_visible.return_value = False
+    item2.locator.return_value.first.is_visible.return_value = True
+    item2.locator.return_value.first.inner_text.return_value = "Bob"
     item2.get_attribute.return_value = "chat_bob"
     
     mock_locator = MagicMock()

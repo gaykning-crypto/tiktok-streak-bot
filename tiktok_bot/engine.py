@@ -175,6 +175,15 @@ class TikTokEngine:
                     pass
                 
                 items = page.locator("[data-e2e='dm-new-conversation-item'], [data-e2e='chat-item']").all()
+                ignore_phrases = [
+                    "started following you", "liked your video", "mentioned you",
+                    "commented on", "system notifications", "you shared a video",
+                    "shared a video", "deleted a message", "sent a sticker",
+                    "you sent a sticker", "sent a photo", "sent an audio",
+                    "this message type isn’t supported", "this message type isn't supported",
+                    "download tiktok app to view this message"
+                ]
+
                 for idx, item in enumerate(items):
                     try:
                         lower_raw = item.inner_text().lower()
@@ -182,17 +191,42 @@ class TikTokEngine:
                         if any(act in lower_raw for act in ["started following you", "liked your video", "mentioned you", "commented on", "system notifications"]):
                             continue
 
-                        # Attempt to get name from nickname element or clean lines
-                        nickname_elem = item.locator("[data-e2e='dm-new-conversation-nickname'], span[class*='SpanNicknameText']").first
-                        if nickname_elem.is_visible():
-                            text = nickname_elem.inner_text().strip()
-                        else:
+                        try:
+                            item.scroll_into_view_if_needed()
+                        except Exception:
+                            pass
+
+                        # Priority 1: Direct nickname element
+                        text = ""
+                        nickname_elem = item.locator("[data-e2e='dm-new-conversation-nickname'], [class*='PInfoNickname'], [class*='SpanNickname'], [data-e2e='chat-item-name']").first
+                        try:
+                            candidate = ""
+                            if nickname_elem.is_visible():
+                                raw = nickname_elem.inner_text()
+                                if isinstance(raw, str):
+                                    candidate = raw.strip()
+                            else:
+                                raw = nickname_elem.text_content()
+                                if isinstance(raw, str):
+                                    candidate = raw.strip()
+                            if candidate and not any(p in candidate.lower() for p in ignore_phrases):
+                                text = candidate
+                        except Exception:
+                            pass
+
+                        # Priority 2: Fallback to first line that isn't a timestamp, badge number, or message snippet
+                        if not text:
                             raw_lines = [l.strip() for l in item.inner_text().splitlines() if l.strip()]
-                            # Skip standalone badge count numbers (e.g. '2', '6')
-                            clean_lines = [l for l in raw_lines if not l.isdigit()]
-                            text = clean_lines[0] if clean_lines else ""
+                            valid_lines = [
+                                l for l in raw_lines
+                                if not l.isdigit() and not re.match(r'^\d{1,2}:\d{2}$', l) and not re.match(r'^\d{1,2}/\d{1,2}/\d{2,4}$', l)
+                            ]
+                            for line in valid_lines:
+                                if not any(p in line.lower() for p in ignore_phrases):
+                                    text = line
+                                    break
                         
-                        if text:
+                        if text and not any(p in text.lower() for p in ignore_phrases):
                             conv_id = item.get_attribute("data-conv-id")
                             if not conv_id:
                                 clean_id = re.sub(r'\W+', '_', text.strip().lower()).strip('_')
