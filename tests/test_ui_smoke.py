@@ -23,6 +23,7 @@ def test_monochrome_app_instantiation_and_features(tmp_path, monkeypatch):
 
     mock_config = MagicMock(spec=ConfigManager)
     mock_config.get_schedule_time.return_value = "23:00"
+    mock_config.get_auto_send_on_startup.return_value = True
     mock_config.get_message_mode.return_value = "default"
     mock_config.get_custom_pool.return_value = ["🔥", "Streak test"]
     mock_config.get_friend_targets.return_value = {
@@ -110,6 +111,25 @@ def test_monochrome_app_instantiation_and_features(tmp_path, monkeypatch):
                 break
             time.sleep(0.05)
         mock_engine.send_single_test_message.assert_called_with(user_id="user_1", message="🔥", name="Bob", log_callback=app.log)
+
+        # Test startup catchup check when streaks not sent today
+        from datetime import datetime
+        mock_config.get_auto_send_on_startup.return_value = True
+        mock_config.get_friend_targets.return_value = {
+            "u1": {"name": "Alice", "enabled": True, "last_sent": "2026-01-01T00:00:00"}
+        }
+        assert app._needs_streak_today() is True
+
+        # Test startup catchup check when already sent today
+        mock_engine.is_authenticated.return_value = True
+        today_str = datetime.now().strftime("%Y-%m-%d")
+        mock_config.get_friend_targets.return_value = {
+            "u1": {"name": "Alice", "enabled": True, "last_sent": f"{today_str}T10:00:00"}
+        }
+        assert app._needs_streak_today() is False
+        app._check_startup_catchup()
+        app.update()
+        assert "Zero duplicates needed" in app.log_box.get("1.0", "end")
 
     finally:
         app.withdraw()

@@ -64,7 +64,8 @@ def test_create_tray_icon_success_and_callbacks():
 def test_main_execution_without_tray():
     from tiktok_bot.main import main
 
-    with patch("tiktok_bot.main.ConfigManager") as mock_cfg, \
+    with patch("tiktok_bot.main.ensure_single_instance", return_value=None), \
+         patch("tiktok_bot.main.ConfigManager") as mock_cfg, \
          patch("tiktok_bot.main.TikTokEngine") as mock_eng, \
          patch("tiktok_bot.main.SchedulerEngine") as mock_sched, \
          patch("tiktok_bot.main.MonochromeApp") as mock_app, \

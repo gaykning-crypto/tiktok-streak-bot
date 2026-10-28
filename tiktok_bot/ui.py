@@ -37,6 +37,7 @@ class MonochromeApp(ctk.CTk):
 
         self._update_status_indicator()
         self._refresh_countdown()
+        self.after(3000, self._check_startup_catchup)
 
     def _build_header(self):
         header_frame = ctk.CTkFrame(self, fg_color=PANEL_BG, corner_radius=0, border_width=1, border_color=BORDER_COLOR)
@@ -86,11 +87,25 @@ class MonochromeApp(ctk.CTk):
         save_btn = ctk.CTkButton(frame, text="SAVE SCHEDULE", font=FONT_MONO, fg_color=ACTIVE_BG, text_color=TEXT_WHITE, border_width=1, border_color=BORDER_COLOR, command=self._save_schedule)
         save_btn.pack(anchor="w", padx=15, pady=5)
 
+        auto_send_val = bool(self.config.get_auto_send_on_startup())
+        self.startup_send_var = ctk.BooleanVar(value=auto_send_val)
+        cb = ctk.CTkCheckBox(
+            frame,
+            text="AUTO-SEND ON PC BOOT / LAUNCH (Sends once per day if not sent yet)",
+            variable=self.startup_send_var,
+            font=FONT_MONO,
+            text_color=TEXT_WHITE,
+            command=lambda: self.config.set_auto_send_on_startup(self.startup_send_var.get())
+        )
+        cb.pack(anchor="w", padx=15, pady=(12, 5))
+
         info_box = ctk.CTkFrame(frame, fg_color=BG_DARK, border_width=1, border_color=BORDER_COLOR)
         info_box.pack(fill="x", padx=15, pady=15)
         
         ctk.CTkLabel(info_box, text="[AUTO-CONFIG DEFAULTS]", font=FONT_HEADING, text_color=TEXT_WHITE).pack(anchor="w", padx=10, pady=(10, 4))
         ctk.CTkLabel(info_box, text="• If unconfigured, the app automatically dispatches streaks at 23:00 (11:00 PM) before midnight.", font=FONT_MONO, text_color=TEXT_MUTED).pack(anchor="w", padx=10, pady=2)
+        ctk.CTkLabel(info_box, text="• If PC is off at midnight, Boot Auto-Send dispatches streaks once on first boot of the day.", font=FONT_MONO, text_color=TEXT_MUTED).pack(anchor="w", padx=10, pady=2)
+        ctk.CTkLabel(info_box, text="• Strict date check prevents duplicate messages on PC reboot or app restart.", font=FONT_MONO, text_color=TEXT_MUTED).pack(anchor="w", padx=10, pady=2)
         ctk.CTkLabel(info_box, text="• Scheduling runs strictly on local system clock with zero drift.", font=FONT_MONO, text_color=TEXT_MUTED).pack(anchor="w", padx=10, pady=2)
         ctk.CTkLabel(info_box, text="• Fast direct message sending is enabled (zero artificial delay).", font=FONT_MONO, text_color=TEXT_MUTED).pack(anchor="w", padx=10, pady=(2, 10))
 
@@ -294,6 +309,32 @@ class MonochromeApp(ctk.CTk):
             self.after(1000, self._refresh_countdown)
         except Exception:
             pass
+
+    def _needs_streak_today(self) -> bool:
+        targets = self.config.get_friend_targets()
+        enabled = [info for info in targets.values() if info.get("enabled", True)]
+        if not enabled:
+            return False
+        today = datetime.now().strftime("%Y-%m-%d")
+        for info in enabled:
+            last = info.get("last_sent") or ""
+            if not last.startswith(today):
+                return True
+        return False
+
+    def _check_startup_catchup(self):
+        try:
+            if not self.config.get_auto_send_on_startup():
+                return
+            if not self.engine.is_authenticated():
+                return
+            if self._needs_streak_today():
+                self.log("[Startup] Streaks have not been sent yet today. Auto-dispatching now...")
+                self.trigger_scheduled_run()
+            else:
+                self.log("[Startup] All streaks already sent today. Zero duplicates needed.")
+        except Exception as e:
+            self.log(f"[Startup] Catchup notice: {e}")
 
     def _save_schedule(self):
         t = self.time_entry.get().strip()

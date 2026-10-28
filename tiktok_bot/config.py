@@ -14,7 +14,8 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "enabled": True,
         "time": "23:00",
         "timezone": "local",
-        "send_before_midnight_default": True
+        "send_before_midnight_default": True,
+        "auto_send_on_startup": True
     },
     "messages": {
         "mode": "default",  # "default", "random", "sequential"
@@ -74,6 +75,13 @@ class ConfigManager:
 
     def set_timezone(self, tz: str) -> None:
         self._data.setdefault("schedule", {})["timezone"] = tz
+        self.save()
+
+    def get_auto_send_on_startup(self) -> bool:
+        return self._data.get("schedule", {}).get("auto_send_on_startup", True)
+
+    def set_auto_send_on_startup(self, enabled: bool) -> None:
+        self._data.setdefault("schedule", {})["auto_send_on_startup"] = enabled
         self.save()
 
     def get_message_mode(self) -> str:
