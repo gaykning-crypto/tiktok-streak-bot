@@ -170,13 +170,18 @@ class TikTokEngine:
             try:
                 page.goto(TIKTOK_MESSAGES_URL, timeout=30000)
                 try:
-                    page.wait_for_selector("[data-e2e='dm-new-conversation-item'], [data-e2e='chat-item'], div[class*='DivItemContainer']", timeout=15000)
+                    page.wait_for_selector("[data-e2e='dm-new-conversation-item'], [data-e2e='chat-item']", timeout=15000)
                 except Exception:
                     pass
                 
-                items = page.locator("[data-e2e='dm-new-conversation-item'], [data-e2e='chat-item'], div[class*='DivItemContainer']").all()
+                items = page.locator("[data-e2e='dm-new-conversation-item'], [data-e2e='chat-item']").all()
                 for idx, item in enumerate(items):
                     try:
+                        lower_raw = item.inner_text().lower()
+                        # Strictly ignore notification items like follows, likes, and mentions
+                        if any(act in lower_raw for act in ["started following you", "liked your video", "mentioned you", "commented on", "system notifications"]):
+                            continue
+
                         # Attempt to get name from nickname element or clean lines
                         nickname_elem = item.locator("[data-e2e='dm-new-conversation-nickname'], span[class*='SpanNicknameText']").first
                         if nickname_elem.is_visible():

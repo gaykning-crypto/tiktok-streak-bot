@@ -127,6 +127,11 @@ class ConfigManager:
                 selected[user_id]["enabled"] = enabled
             self._save_unlocked()
 
+    def set_all_friend_targets(self, targets: Dict[str, Any]) -> None:
+        with self._lock:
+            self._data.setdefault("friends", {})["selected"] = targets
+            self._save_unlocked()
+
     def get_friend_targets(self) -> Dict[str, Any]:
         return self._data.get("friends", {}).get("selected", {})
 

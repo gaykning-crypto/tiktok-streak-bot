@@ -307,12 +307,15 @@ class MonochromeApp(ctk.CTk):
             self.log("Fetching chat conversations from TikTok...")
             convs = self.engine.fetch_conversations()
             existing = self.config.get_friend_targets()
+            new_targets = {}
             for c in convs:
                 prev_enabled = existing.get(c["id"], {}).get("enabled", True)
-                self.config.set_friend_target(c["id"], c["name"], prev_enabled)
+                last_sent = existing.get(c["id"], {}).get("last_sent")
+                new_targets[c["id"]] = {"name": c["name"], "enabled": prev_enabled, "last_sent": last_sent}
+            self.config.set_all_friend_targets(new_targets)
             if self.winfo_exists():
                 self.after(0, self._populate_friends_list)
-            self.log(f"Loaded {len(convs)} contacts.")
+            self.log(f"Loaded {len(convs)} direct message friends.")
         except Exception as e:
             self.log(f"Fetch error: {e}")
         finally:
