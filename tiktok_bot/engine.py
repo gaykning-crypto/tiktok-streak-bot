@@ -140,6 +140,22 @@ class TikTokEngine:
             log_callback("Authentication successful! Profile saved.")
         return authenticated
 
+    def disconnect(self) -> None:
+        """Clear authenticated session profile to allow unpairing/re-login."""
+        storage_state = self.profile_dir / "storage_state.json"
+        if storage_state.exists():
+            try:
+                storage_state.unlink()
+            except Exception:
+                pass
+        cookies_dir = self.profile_dir / "Default"
+        if cookies_dir.exists():
+            import shutil
+            try:
+                shutil.rmtree(cookies_dir, ignore_errors=True)
+            except Exception:
+                pass
+
     def fetch_conversations(self) -> List[Dict[str, str]]:
         """Scrape active direct message conversation names and IDs."""
         results = []
@@ -153,16 +169,33 @@ class TikTokEngine:
             page = context.pages[0] if context.pages else context.new_page()
             try:
                 page.goto(TIKTOK_MESSAGES_URL, timeout=30000)
-                page.wait_for_selector("[data-e2e='chat-item'], div[class*='DivItemContainer']", timeout=15000)
-                items = page.locator("[data-e2e='chat-item'], div[class*='DivItemContainer']").all()
+                try:
+                    page.wait_for_selector("[data-e2e='dm-new-conversation-item'], [data-e2e='chat-item'], div[class*='DivItemContainer']", timeout=15000)
+                except Exception:
+                    pass
+                
+                items = page.locator("[data-e2e='dm-new-conversation-item'], [data-e2e='chat-item'], div[class*='DivItemContainer']").all()
                 for idx, item in enumerate(items):
                     try:
-                        text = item.inner_text().split("\n")[0].strip()
+                        # Attempt to get name from nickname element or clean lines
+                        nickname_elem = item.locator("[data-e2e='dm-new-conversation-nickname'], span[class*='SpanNicknameText']").first
+                        if nickname_elem.is_visible():
+                            text = nickname_elem.inner_text().strip()
+                        else:
+                            raw_lines = [l.strip() for l in item.inner_text().splitlines() if l.strip()]
+                            # Skip standalone badge count numbers (e.g. '2', '6')
+                            clean_lines = [l for l in raw_lines if not l.isdigit()]
+                            text = clean_lines[0] if clean_lines else ""
+                        
                         if text:
-                            clean_id = re.sub(r'\W+', '_', text.strip().lower()).strip('_')
-                            if not clean_id:
-                                clean_id = f"contact_{idx}"
-                            results.append({"id": f"chat_{clean_id}", "name": text})
+                            conv_id = item.get_attribute("data-conv-id")
+                            if not conv_id:
+                                clean_id = re.sub(r'\W+', '_', text.strip().lower()).strip('_')
+                                conv_id = f"chat_{clean_id}" if clean_id else f"contact_{idx}"
+                            
+                            # Avoid duplicates in list
+                            if not any(r["id"] == conv_id for r in results):
+                                results.append({"id": conv_id, "name": text})
                     except Exception:
                         continue
             except Exception as e:
@@ -204,7 +237,7 @@ class TikTokEngine:
                 page.goto(TIKTOK_MESSAGES_URL, timeout=30000)
                 page.wait_for_load_state("domcontentloaded")
                 try:
-                    page.wait_for_selector("[data-e2e='chat-item'], div[class*='DivItemContainer']", timeout=15000)
+                    page.wait_for_selector("[data-e2e='dm-new-conversation-item'], [data-e2e='chat-item'], div[class*='DivItemContainer']", timeout=15000)
                 except Exception as e:
                     if log_callback:
                         log_callback(f"Warning: Waiting for chat list selector timed out: {e}")
@@ -222,12 +255,16 @@ class TikTokEngine:
                         log_callback(f"Sending '{msg}' to {name}...")
                     
                     try:
-                        chat_elem = page.locator("[data-e2e='chat-item'], div[class*='DivItemContainer']").filter(has_text=name).first
+                        # Find chat element by conv-id or text
+                        chat_elem = page.locator(f"[data-conv-id='{user_id}']").first
+                        if not chat_elem.is_visible():
+                            chat_elem = page.locator("[data-e2e='dm-new-conversation-item'], [data-e2e='chat-item'], div[class*='DivItemContainer']").filter(has_text=name).first
+                        
                         if chat_elem.is_visible():
                             chat_elem.click()
-                            time.sleep(0.3)
+                            time.sleep(0.5)
                             
-                            input_box = page.locator("div[contenteditable='true'], div[data-e2e='chat-input']").first
+                            input_box = page.locator("div[data-e2e='dm-new-input-editor'] div[contenteditable='true'], div[contenteditable='true'], div[data-e2e='chat-input']").first
                             input_box.fill(msg)
                             input_box.press("Enter")
                             

@@ -54,11 +54,11 @@ class MonochromeApp(ctk.CTk):
         )
         run_btn.pack(side="right", padx=10)
 
-        login_btn = ctk.CTkButton(
+        self.login_btn = ctk.CTkButton(
             header_frame, text="CONNECT TIKTOK", font=FONT_HEADING, fg_color=ACTIVE_BG, text_color=TEXT_WHITE,
             hover_color="#383838", border_width=1, border_color=BORDER_COLOR, corner_radius=2, height=30, command=self._trigger_login
         )
-        login_btn.pack(side="right", padx=5)
+        self.login_btn.pack(side="right", padx=5)
 
     def _build_tabs(self):
         self.tabview = ctk.CTkTabview(self, fg_color=PANEL_BG, border_width=1, border_color=BORDER_COLOR)
@@ -230,11 +230,23 @@ class MonochromeApp(ctk.CTk):
                 return
             auth = self.engine.is_authenticated()
             if auth:
-                self.status_badge.configure(text="[CONNECTED]", text_color="#FFFFFF")
+                self.status_badge.configure(text="[CONNECTED ● ACTIVE]", text_color="#FFFFFF")
+                if hasattr(self, "login_btn") and self.login_btn.winfo_exists():
+                    self.login_btn.configure(text="UNPAIR / LOGOUT", command=self._trigger_disconnect)
             else:
                 self.status_badge.configure(text="[DISCONNECTED]", text_color="#888888")
+                if hasattr(self, "login_btn") and self.login_btn.winfo_exists():
+                    self.login_btn.configure(text="CONNECT TIKTOK", command=self._trigger_login)
         except Exception:
             pass
+
+    def _trigger_disconnect(self):
+        if self._is_busy:
+            self.log("An operation is already in progress. Please wait.")
+            return
+        self.engine.disconnect()
+        self._update_status_indicator()
+        self.log("Account unpaired and disconnected. You can now connect a new account.")
 
     def _refresh_countdown(self):
         try:

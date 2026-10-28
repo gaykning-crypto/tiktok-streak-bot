@@ -44,7 +44,7 @@ def test_monochrome_app_instantiation_and_features(tmp_path, monkeypatch):
         assert hasattr(app, "log_box")
 
         # Test status indicator
-        assert "[CONNECTED]" in app.status_badge.cget("text")
+        assert "CONNECTED" in app.status_badge.cget("text")
 
         # Test log appending & persistent file logging
         app.log("Test log entry")

@@ -150,8 +150,13 @@ def test_fetch_conversations_mocked(tmp_path, monkeypatch):
     mock_page = MagicMock()
     item1 = MagicMock()
     item1.inner_text.return_value = "Alice\nLast message preview"
+    item1.locator.return_value.first.is_visible.return_value = False
+    item1.get_attribute.return_value = "chat_alice"
+
     item2 = MagicMock()
     item2.inner_text.return_value = "Bob\nStreak!"
+    item2.locator.return_value.first.is_visible.return_value = False
+    item2.get_attribute.return_value = "chat_bob"
     
     mock_locator = MagicMock()
     mock_locator.all.return_value = [item1, item2]
@@ -197,12 +202,17 @@ def test_dispatch_streaks_to_targets_mocked(tmp_path, monkeypatch):
 
     chat_locator_mock = MagicMock()
     chat_locator_mock.filter.return_value = filter_mock
+    chat_locator_mock.first = chat_elem
 
     input_loc = MagicMock()
     input_loc.first = input_box
 
     def locator_side_effect(selector):
-        if "chat-item" in selector:
+        if "data-conv-id" in selector:
+            not_vis = MagicMock()
+            not_vis.first.is_visible.return_value = False
+            return not_vis
+        if "chat-item" in selector or "dm-new-conversation-item" in selector:
             return chat_locator_mock
         return input_loc
 
@@ -226,7 +236,7 @@ def test_dispatch_streaks_to_targets_mocked(tmp_path, monkeypatch):
         assert "user_2" not in results
         # Verifies wait_for_selector was invoked for SPA hydration
         mock_page.wait_for_selector.assert_called_once_with(
-            "[data-e2e='chat-item'], div[class*='DivItemContainer']",
+            "[data-e2e='dm-new-conversation-item'], [data-e2e='chat-item'], div[class*='DivItemContainer']",
             timeout=15000
         )
         chat_locator_mock.filter.assert_called_with(has_text="Alice O'Connor")
