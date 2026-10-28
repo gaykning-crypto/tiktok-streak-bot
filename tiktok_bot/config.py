@@ -24,7 +24,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "sequential_index": 0
     },
     "friends": {
-        "auto_include_new": True,
+        "auto_include_new": False,
         "selected": {}
     },
     "settings": {
@@ -125,7 +125,7 @@ class ConfigManager:
                 
             return "🔥"
 
-    def set_friend_target(self, user_id: str, name: str, enabled: bool) -> None:
+    def set_friend_target(self, user_id: str, name: str, enabled: bool = False) -> None:
         with self._lock:
             selected = self._data.setdefault("friends", {}).setdefault("selected", {})
             if user_id not in selected:

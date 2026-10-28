@@ -166,7 +166,7 @@ class MonochromeApp(ctk.CTk):
             row = ctk.CTkFrame(self.friends_scroll, fg_color=PANEL_BG, border_width=1, border_color=BORDER_COLOR)
             row.pack(fill="x", pady=2, padx=5)
 
-            var = ctk.BooleanVar(value=info.get("enabled", True))
+            var = ctk.BooleanVar(value=info.get("enabled", False))
             cb = ctk.CTkCheckBox(row, text=name, variable=var, font=FONT_MONO, text_color=TEXT_WHITE,
                                 command=lambda u=uid, n=name, v=var: self.config.set_friend_target(u, n, v.get()))
             cb.pack(side="left", padx=10, pady=5)
@@ -383,7 +383,7 @@ class MonochromeApp(ctk.CTk):
             existing = self.config.get_friend_targets()
             new_targets = {}
             for c in convs:
-                prev_enabled = existing.get(c["id"], {}).get("enabled", True)
+                prev_enabled = existing.get(c["id"], {}).get("enabled", False)
                 last_sent = existing.get(c["id"], {}).get("last_sent")
                 new_targets[c["id"]] = {"name": c["name"], "enabled": prev_enabled, "last_sent": last_sent}
             self.config.set_all_friend_targets(new_targets)

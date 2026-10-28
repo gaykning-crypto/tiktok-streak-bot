@@ -318,7 +318,8 @@ def test_open_interactive_login_avatar_visible(tmp_path, monkeypatch):
         assert authenticated is True
         assert any("Authentication successful" in log for log in logs)
 
-def test_dispatch_streaks_auto_fetches_when_no_targets(tmp_path, monkeypatch):
+def test_dispatch_streaks_no_targets_returns_empty(tmp_path, monkeypatch):
+    """Ensure dispatch returns empty without sending when no friends are enabled."""
     monkeypatch.setattr("tiktok_bot.config.get_config_path", lambda: tmp_path / "config.json")
     monkeypatch.setattr("tiktok_bot.engine.get_browser_profile_dir", lambda: tmp_path / "browser_profile")
     monkeypatch.setattr("tiktok_bot.engine.get_browsers_dir", lambda: tmp_path / "browsers")
@@ -328,35 +329,10 @@ def test_dispatch_streaks_auto_fetches_when_no_targets(tmp_path, monkeypatch):
     
     assert len(cfg.get_friend_targets()) == 0
     
-    # Mock fetch_conversations
-    with patch.object(engine, "fetch_conversations", return_value=[{"id": "chat_0", "name": "Charlie"}]), \
-         patch.object(engine, "ensure_browser_installed"):
-        
-        mock_page = MagicMock()
-        chat_elem = MagicMock()
-        chat_elem.is_visible.return_value = True
-        input_box = MagicMock()
-        
-        chat_loc = MagicMock()
-        chat_loc.first = chat_elem
-        mock_page.get_by_text.return_value = chat_loc
-
-        input_loc = MagicMock()
-        input_loc.first = input_box
-        mock_page.locator.return_value = input_loc
-        
-        mock_context = MagicMock()
-        mock_context.pages = [mock_page]
-        mock_playwright = MagicMock()
-        mock_playwright.chromium.launch_persistent_context.return_value = mock_context
-        mock_ctx = MagicMock()
-        mock_ctx.__enter__.return_value = mock_playwright
-        mock_ctx.__exit__.return_value = None
-        
-        with patch("tiktok_bot.engine.sync_playwright", return_value=mock_ctx):
-            results = engine.dispatch_streaks_to_targets()
-            assert results.get("chat_0") is True
-            assert "chat_0" in cfg.get_friend_targets()
+    logs = []
+    results = engine.dispatch_streaks_to_targets(log_callback=logs.append)
+    assert results == {}
+    assert any("No friends selected" in log for log in logs)
 
 
 def test_dispatch_streaks_duplicate_prevention_skips_today(tmp_path, monkeypatch):

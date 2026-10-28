@@ -249,15 +249,12 @@ class TikTokEngine:
     def dispatch_streaks_to_targets(self, force: bool = False, log_callback: Optional[Callable[[str], None]] = None) -> Dict[str, bool]:
         """Dispatch streak messages to all enabled targets."""
         targets = self.config.get_friend_targets()
-        enabled_targets = {k: v for k, v in targets.items() if v.get("enabled", True)}
+        enabled_targets = {k: v for k, v in targets.items() if v.get("enabled", False)}
         
         if not enabled_targets:
             if log_callback:
-                log_callback("No friends selected. Fetching active chats...")
-            convs = self.fetch_conversations()
-            for c in convs:
-                self.config.set_friend_target(c["id"], c["name"], True)
-            enabled_targets = self.config.get_friend_targets()
+                log_callback("No friends selected. Please check friends in FRIENDS / TARGETS tab.")
+            return {}
 
         results = {}
         today = datetime.now().strftime("%Y-%m-%d")
