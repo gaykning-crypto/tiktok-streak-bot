@@ -303,6 +303,7 @@ class TikTokEngine:
                             input_box = page.locator("div[data-e2e='dm-new-input-editor'] div[contenteditable='true'], div[contenteditable='true'], div[data-e2e='chat-input']").first
                             input_box.fill(msg)
                             input_box.press("Enter")
+                            time.sleep(1.0)
                             
                             self.config.record_streak_sent(user_id)
                             results[user_id] = True
