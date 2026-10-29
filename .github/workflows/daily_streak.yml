@@ -4,12 +4,12 @@ on:
   schedule:
     # Runs daily at 23:00 Bangkok/Indochina time (UTC+7 -> 16:00 UTC)
     - cron: '0 16 * * *'
-  workflow_dispatch: # Allows manual 1-click test run anytime from GitHub Actions tab
+  workflow_dispatch:
 
 jobs:
   run-streaks:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
 
     steps:
       - name: Checkout Code
@@ -19,13 +19,11 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-          cache: 'pip'
 
-      - name: Install Dependencies
+      - name: Install Playwright
         run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
-          python -m playwright install chromium --with-deps
+          pip install playwright
+          playwright install chromium --with-deps
 
       - name: Run Cloud Streak Dispatch
         env:
