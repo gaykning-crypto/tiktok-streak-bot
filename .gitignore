@@ -6,3 +6,5 @@ build/
 dist/
 *.spec
 .superpowers/
+session_secret.txt
+storage_state.json

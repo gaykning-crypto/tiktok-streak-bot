@@ -15,14 +15,18 @@ TIKTOK_MESSAGES_URL = "https://www.tiktok.com/messages"
 TIKTOK_LOGIN_URL = "https://www.tiktok.com/login"
 
 class TikTokEngine:
-    def __init__(self, config_manager: ConfigManager):
+    def __init__(self, config_manager: ConfigManager, storage_state_path: Optional[str] = None):
         self.config = config_manager
         self.profile_dir = get_browser_profile_dir()
         self.browsers_dir = get_browsers_dir()
+        self.storage_state_path = Path(storage_state_path) if storage_state_path else None
         os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(self.browsers_dir)
 
     def is_authenticated(self) -> bool:
         """Check if browser profile contains stored storage state or non-empty cookies."""
+        if self.storage_state_path and self.storage_state_path.exists():
+            return True
+
         cookies_file = self.profile_dir / "Default" / "Network" / "Cookies"
         storage_state = self.profile_dir / "storage_state.json"
         
@@ -274,11 +278,19 @@ class TikTokEngine:
 
         self.ensure_browser_installed(log_callback)
         with sync_playwright() as p:
-            context = p.chromium.launch_persistent_context(
-                user_data_dir=str(self.profile_dir),
-                headless=True,
-                args=["--disable-blink-features=AutomationControlled"]
-            )
+            browser = None
+            if self.storage_state_path and self.storage_state_path.exists():
+                browser = p.chromium.launch(
+                    headless=True,
+                    args=["--disable-blink-features=AutomationControlled"]
+                )
+                context = browser.new_context(storage_state=str(self.storage_state_path))
+            else:
+                context = p.chromium.launch_persistent_context(
+                    user_data_dir=str(self.profile_dir),
+                    headless=True,
+                    args=["--disable-blink-features=AutomationControlled"]
+                )
             page = context.pages[0] if context.pages else context.new_page()
             try:
                 page.goto(TIKTOK_MESSAGES_URL, timeout=30000)
@@ -330,9 +342,19 @@ class TikTokEngine:
                             log_callback(f"✗ Failed sending to {name}: {e}")
             finally:
                 try:
+                    if self.storage_state_path:
+                        context.storage_state(path=str(self.storage_state_path))
+                except Exception:
+                    pass
+                try:
                     context.close()
                 except Exception:
                     pass
+                if browser:
+                    try:
+                        browser.close()
+                    except Exception:
+                        pass
         return results
 
     def send_single_test_message(self, user_id: str, message: str, name: str = "", log_callback: Optional[Callable[[str], None]] = None) -> bool:
