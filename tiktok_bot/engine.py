@@ -181,7 +181,8 @@ class TikTokEngine:
                     "shared a video", "deleted a message", "sent a sticker",
                     "you sent a sticker", "sent a photo", "sent an audio",
                     "this message type isn’t supported", "this message type isn't supported",
-                    "download tiktok app to view this message"
+                    "download tiktok app to view this message", "left the group",
+                    "damn it worked"
                 ]
 
                 for idx, item in enumerate(items):
@@ -191,50 +192,53 @@ class TikTokEngine:
                         if any(act in lower_raw for act in ["started following you", "liked your video", "mentioned you", "commented on", "system notifications"]):
                             continue
 
-                        try:
-                            item.scroll_into_view_if_needed()
-                        except Exception:
-                            pass
-
-                        # Priority 1: Direct nickname element
+                        # Extract nickname ONLY from explicit nickname elements
                         text = ""
-                        nickname_elem = item.locator("[data-e2e='dm-new-conversation-nickname'], [class*='PInfoNickname'], [class*='SpanNickname'], [data-e2e='chat-item-name']").first
+                        nickname_elem = item.locator(
+                            "[data-e2e='dm-new-conversation-nickname'] [class*='SpanNicknameText'], "
+                            "[data-e2e='dm-new-conversation-nickname'], "
+                            "[class*='SpanNicknameText'], "
+                            "[class*='PInfoNickname'], "
+                            "[data-e2e='chat-item-name']"
+                        ).first
+
                         try:
-                            candidate = ""
-                            if nickname_elem.is_visible():
-                                raw = nickname_elem.inner_text()
-                                if isinstance(raw, str):
-                                    candidate = raw.strip()
-                            else:
+                            raw = None
+                            if hasattr(nickname_elem, "text_content"):
                                 raw = nickname_elem.text_content()
-                                if isinstance(raw, str):
-                                    candidate = raw.strip()
-                            if candidate and not any(p in candidate.lower() for p in ignore_phrases):
-                                text = candidate
+                            if (not isinstance(raw, str) or not raw.strip()) and hasattr(nickname_elem, "inner_text"):
+                                raw = nickname_elem.inner_text()
+                            if isinstance(raw, str):
+                                text = raw.strip()
                         except Exception:
                             pass
 
-                        # Priority 2: Fallback to first line that isn't a timestamp, badge number, or message snippet
+                        # Strict validation: must have non-empty nickname and cannot match ignore phrases
                         if not text:
-                            raw_lines = [l.strip() for l in item.inner_text().splitlines() if l.strip()]
-                            valid_lines = [
-                                l for l in raw_lines
-                                if not l.isdigit() and not re.match(r'^\d{1,2}:\d{2}$', l) and not re.match(r'^\d{1,2}/\d{1,2}/\d{2,4}$', l)
-                            ]
-                            for line in valid_lines:
-                                if not any(p in line.lower() for p in ignore_phrases):
-                                    text = line
-                                    break
+                            continue
+                        if any(p in text.lower() for p in ignore_phrases):
+                            continue
+
+                        # Extract preview text to verify candidate is not a message snippet
+                        try:
+                            extract_elem = item.locator("[class*='SpanInfoExtract'], [class*='InfoExtract'], [data-e2e='conversation-extract']").first
+                            if extract_elem and extract_elem != nickname_elem:
+                                raw_preview = extract_elem.text_content() if hasattr(extract_elem, "text_content") else None
+                                if (not isinstance(raw_preview, str) or not raw_preview.strip()) and hasattr(extract_elem, "inner_text"):
+                                    raw_preview = extract_elem.inner_text()
+                                if isinstance(raw_preview, str) and raw_preview.strip() and text == raw_preview.strip():
+                                    continue
+                        except Exception:
+                            pass
                         
-                        if text and not any(p in text.lower() for p in ignore_phrases):
-                            conv_id = item.get_attribute("data-conv-id")
-                            if not conv_id:
-                                clean_id = re.sub(r'\W+', '_', text.strip().lower()).strip('_')
-                                conv_id = f"chat_{clean_id}" if clean_id else f"contact_{idx}"
-                            
-                            # Avoid duplicates in list
-                            if not any(r["id"] == conv_id for r in results):
-                                results.append({"id": conv_id, "name": text})
+                        conv_id = item.get_attribute("data-conv-id")
+                        if not conv_id:
+                            clean_id = re.sub(r'\W+', '_', text.strip().lower()).strip('_')
+                            conv_id = f"chat_{clean_id}" if clean_id else f"contact_{idx}"
+                        
+                        # Avoid duplicates in list
+                        if not any(r["id"] == conv_id for r in results):
+                            results.append({"id": conv_id, "name": text})
                     except Exception:
                         continue
             except Exception as e:

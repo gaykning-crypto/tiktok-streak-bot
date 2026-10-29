@@ -33,6 +33,16 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     }
 }
 
+DISALLOWED_PHRASES = (
+    "started following you", "liked your video", "mentioned you",
+    "commented on", "system notifications", "you shared a video",
+    "shared a video", "deleted a message", "sent a sticker",
+    "you sent a sticker", "sent a photo", "sent an audio",
+    "this message type isn’t supported", "this message type isn't supported",
+    "download tiktok app to view this message", "left the group",
+    "damn it worked"
+)
+
 class ConfigManager:
     def __init__(self):
         self._lock = threading.Lock()
@@ -45,6 +55,21 @@ class ConfigManager:
         with open(self.config_path, "w", encoding="utf-8") as f:
             json.dump(self._data, f, indent=2, ensure_ascii=False)
 
+    def _sanitize_friends_unlocked(self) -> None:
+        selected = self._data.get("friends", {}).get("selected", {})
+        cleaned = {}
+        changed = False
+        for uid, info in selected.items():
+            name = (info.get("name") or "").strip()
+            lower = name.lower()
+            if not name or any(p in lower for p in DISALLOWED_PHRASES):
+                changed = True
+                continue
+            cleaned[uid] = info
+        if changed:
+            self._data.setdefault("friends", {})["selected"] = cleaned
+            self._save_unlocked()
+
     def load(self) -> Dict[str, Any]:
         with self._lock:
             if not self.config_path.exists():
@@ -54,6 +79,7 @@ class ConfigManager:
                 try:
                     with open(self.config_path, "r", encoding="utf-8") as f:
                         self._data = json.load(f)
+                    self._sanitize_friends_unlocked()
                 except Exception:
                     self._data = copy.deepcopy(DEFAULT_CONFIG)
                     self._save_unlocked()
