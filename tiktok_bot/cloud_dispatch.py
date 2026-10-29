@@ -27,8 +27,7 @@ def main():
     # 2. Load configuration
     cfg = ConfigManager()
 
-    # Optional override of targets from environment secret
-    # Format: {"conv_id_1": {"name": "Alice", "enabled": true}, ...}
+    # Load targets: Priority 1 = secret TIKTOK_TARGETS, Priority 2 = repo targets.json
     raw_targets = os.environ.get("TIKTOK_TARGETS")
     if raw_targets:
         try:
@@ -38,6 +37,15 @@ def main():
                 print(f"[Cloud] Configured {len(custom_targets)} targets from TIKTOK_TARGETS secret.")
         except Exception as e:
             print(f"[Warning] Failed to parse TIKTOK_TARGETS: {e}")
+    elif os.path.exists("targets.json"):
+        try:
+            with open("targets.json", "r", encoding="utf-8") as f:
+                saved_targets = json.load(f)
+            cfg.set_all_friend_targets(saved_targets)
+            enabled_count = sum(1 for v in saved_targets.values() if v.get("enabled", False))
+            print(f"[Cloud] Loaded {enabled_count} enabled friend(s) from targets.json.")
+        except Exception as e:
+            print(f"[Warning] Failed to load targets.json: {e}")
 
     # Optional custom streak message
     custom_msg = os.environ.get("TIKTOK_MESSAGE")
