@@ -53,8 +53,8 @@ class MonochromeApp(ctk.CTk):
         self.countdown_label.pack(side="right", padx=15)
 
         run_btn = ctk.CTkButton(
-            header_frame, text="⚡ RUN NOW", font=FONT_HEADING, fg_color=BUTTON_WHITE, text_color=BG_DARK,
-            hover_color=BUTTON_WHITE_HOVER, corner_radius=2, height=30, width=110, command=self._trigger_run_now
+            header_frame, text="⚡ RUN NOW (FORCE)", font=FONT_HEADING, fg_color=BUTTON_WHITE, text_color=BG_DARK,
+            hover_color=BUTTON_WHITE_HOVER, corner_radius=2, height=30, width=130, command=self._trigger_run_now
         )
         run_btn.pack(side="right", padx=10)
 
@@ -136,7 +136,7 @@ class MonochromeApp(ctk.CTk):
         deselect_btn.pack(side="left", padx=5)
 
         send_selected_btn = ctk.CTkButton(
-            top_bar, text="⚡ TEST SEND SELECTED", font=FONT_MONO, width=150,
+            top_bar, text="⚡ TEST FIRST-OF-DAY (SELECTED)", font=FONT_MONO, width=220,
             fg_color=ACTIVE_BG, text_color=TEXT_WHITE, border_width=1, border_color=BORDER_COLOR,
             command=self._trigger_send_selected
         )
@@ -441,9 +441,9 @@ class MonochromeApp(ctk.CTk):
         if not enabled:
             self.log("No friends selected. Please check at least one friend in the list.")
             return
-        self.log(f"Starting test send to {len(enabled)} selected friend(s)...")
+        self.log(f"Testing first-of-day send to {len(enabled)} selected friend(s)...")
         self._is_busy = True
-        threading.Thread(target=self._run_streaks, daemon=True).start()
+        threading.Thread(target=self._run_streaks, args=(False,), daemon=True).start()
 
     def _trigger_test_startup_send(self):
         if self._is_busy:
@@ -460,19 +460,20 @@ class MonochromeApp(ctk.CTk):
             self.trigger_scheduled_run()
         else:
             self.log("[First-of-Day Test] [OK] All selected friends already received their streak today (zero duplicate policy active).")
-            self.log("[First-of-Day Test] To force re-send to selected friends right now, click '⚡ TEST SEND SELECTED' in FRIENDS tab or '⚡ RUN NOW'.")
+            self.log("[First-of-Day Test] To force re-send to selected friends right now, click '⚡ RUN NOW (FORCE)' in the header.")
 
     def _trigger_run_now(self):
         if self._is_busy:
             self.log("An operation is already in progress. Please wait.")
             return
         self._is_busy = True
-        threading.Thread(target=self._run_streaks, daemon=True).start()
+        threading.Thread(target=self._run_streaks, args=(True,), daemon=True).start()
 
-    def _run_streaks(self):
+    def _run_streaks(self, force: bool = False):
         try:
-            self.log("Starting streak dispatch...")
-            self.engine.dispatch_streaks_to_targets(force=True, log_callback=self.log)
+            mode_desc = "force re-send" if force else "daily check (skip if already sent today)"
+            self.log(f"Starting streak dispatch ({mode_desc})...")
+            self.engine.dispatch_streaks_to_targets(force=force, log_callback=self.log)
             self.post_to_main(self._populate_friends_list)
             self.log("Streak dispatch complete.")
         except Exception as e:

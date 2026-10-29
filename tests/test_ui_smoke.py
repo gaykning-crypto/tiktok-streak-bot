@@ -146,7 +146,7 @@ def test_monochrome_app_instantiation_and_features(tmp_path, monkeypatch):
             if not app._is_busy:
                 break
             time.sleep(0.05)
-        mock_engine.dispatch_streaks_to_targets.assert_called_with(force=True, log_callback=app.log)
+        mock_engine.dispatch_streaks_to_targets.assert_called_with(force=False, log_callback=app.log)
 
     finally:
         app.withdraw()

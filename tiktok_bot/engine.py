@@ -262,6 +262,13 @@ class TikTokEngine:
 
         results = {}
         today = datetime.now().strftime("%Y-%m-%d")
+        if not force:
+            pending = {k: v for k, v in enabled_targets.items() if not (v.get("last_sent") or "").startswith(today)}
+            if not pending:
+                if log_callback:
+                    log_callback(f"All {len(enabled_targets)} selected friend(s) already received streaks today. Zero duplicates sent.")
+                return {}
+
         is_sequential = (self.config.get_message_mode() == "sequential")
         sequential_msg = self.config.get_next_message() if is_sequential else None
 
