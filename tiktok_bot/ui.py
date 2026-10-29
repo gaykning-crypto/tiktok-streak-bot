@@ -99,6 +99,18 @@ class MonochromeApp(ctk.CTk):
         )
         cb.pack(anchor="w", padx=15, pady=(12, 5))
 
+        test_boot_btn = ctk.CTkButton(
+            frame,
+            text="⚡ TEST FIRST-OF-DAY AUTO-SEND (SELECTED FRIENDS)",
+            font=FONT_MONO,
+            fg_color=ACTIVE_BG,
+            text_color=TEXT_WHITE,
+            border_width=1,
+            border_color=BORDER_COLOR,
+            command=self._trigger_test_startup_send
+        )
+        test_boot_btn.pack(anchor="w", padx=15, pady=(4, 10))
+
         info_box = ctk.CTkFrame(frame, fg_color=BG_DARK, border_width=1, border_color=BORDER_COLOR)
         info_box.pack(fill="x", padx=15, pady=15)
         
@@ -122,6 +134,13 @@ class MonochromeApp(ctk.CTk):
 
         deselect_btn = ctk.CTkButton(top_bar, text="DESELECT ALL", font=FONT_MONO, width=100, fg_color=ACTIVE_BG, text_color=TEXT_WHITE, border_width=1, border_color=BORDER_COLOR, command=lambda: self._bulk_toggle_friends(False))
         deselect_btn.pack(side="left", padx=5)
+
+        send_selected_btn = ctk.CTkButton(
+            top_bar, text="⚡ TEST SEND SELECTED", font=FONT_MONO, width=150,
+            fg_color=ACTIVE_BG, text_color=TEXT_WHITE, border_width=1, border_color=BORDER_COLOR,
+            command=self._trigger_send_selected
+        )
+        send_selected_btn.pack(side="left", padx=5)
 
         self.search_entry = ctk.CTkEntry(top_bar, placeholder_text="Filter friends...", font=FONT_MONO, width=160, fg_color=BG_DARK, border_color=BORDER_COLOR)
         self.search_entry.pack(side="right")
@@ -412,6 +431,36 @@ class MonochromeApp(ctk.CTk):
             self.log(f"Scheduled dispatch error: {e}")
         finally:
             self._is_busy = False
+
+    def _trigger_send_selected(self):
+        if self._is_busy:
+            self.log("An operation is already in progress. Please wait.")
+            return
+        targets = self.config.get_friend_targets()
+        enabled = [info for info in targets.values() if info.get("enabled", False)]
+        if not enabled:
+            self.log("No friends selected. Please check at least one friend in the list.")
+            return
+        self.log(f"Starting test send to {len(enabled)} selected friend(s)...")
+        self._is_busy = True
+        threading.Thread(target=self._run_streaks, daemon=True).start()
+
+    def _trigger_test_startup_send(self):
+        if self._is_busy:
+            self.log("An operation is already in progress. Please wait.")
+            return
+        targets = self.config.get_friend_targets()
+        enabled = [info for info in targets.values() if info.get("enabled", False)]
+        if not enabled:
+            self.log("No friends selected. Please select friends in the FRIENDS / TARGETS tab first.")
+            return
+        self.log("[First-of-Day Test] Evaluating auto-send for selected friends...")
+        if self._needs_streak_today():
+            self.log("[First-of-Day Test] Unsent streaks detected for today. Auto-dispatching now...")
+            self.trigger_scheduled_run()
+        else:
+            self.log("[First-of-Day Test] [OK] All selected friends already received their streak today (zero duplicate policy active).")
+            self.log("[First-of-Day Test] To force re-send to selected friends right now, click '⚡ TEST SEND SELECTED' in FRIENDS tab or '⚡ RUN NOW'.")
 
     def _trigger_run_now(self):
         if self._is_busy:

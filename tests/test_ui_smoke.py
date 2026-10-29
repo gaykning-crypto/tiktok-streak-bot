@@ -131,6 +131,23 @@ def test_monochrome_app_instantiation_and_features(tmp_path, monkeypatch):
         app.update()
         assert "Zero duplicates needed" in app.log_box.get("1.0", "end")
 
+        # Test trigger test startup send button
+        app._trigger_test_startup_send()
+        app.update()
+        assert "zero duplicate policy active" in app.log_box.get("1.0", "end")
+
+        # Test trigger send selected button
+        mock_config.get_friend_targets.return_value = {
+            "u1": {"name": "Alice", "enabled": True, "last_sent": None}
+        }
+        app._trigger_send_selected()
+        for _ in range(30):
+            app.update()
+            if not app._is_busy:
+                break
+            time.sleep(0.05)
+        mock_engine.dispatch_streaks_to_targets.assert_called_with(force=True, log_callback=app.log)
+
     finally:
         app.withdraw()
         app.destroy()
