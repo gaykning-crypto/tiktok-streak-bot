@@ -56,6 +56,10 @@ def test_schedule_and_timezone_settings(tmp_path, monkeypatch):
     cfg.set_auto_send_on_startup(False)
     assert cfg.get_auto_send_on_startup() is False
 
+    assert cfg.get_run_on_startup() is False
+    cfg.set_run_on_startup(True)
+    assert cfg.get_run_on_startup() is True
+
 def test_record_streak_sent(tmp_path, monkeypatch):
     test_cfg = tmp_path / "config.json"
     monkeypatch.setattr("tiktok_bot.config.get_config_path", lambda: test_cfg)

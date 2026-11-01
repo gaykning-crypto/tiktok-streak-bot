@@ -110,6 +110,13 @@ class ConfigManager:
         self._data.setdefault("schedule", {})["auto_send_on_startup"] = enabled
         self.save()
 
+    def get_run_on_startup(self) -> bool:
+        return bool(self._data.get("settings", {}).get("run_on_startup", False))
+
+    def set_run_on_startup(self, enabled: bool) -> None:
+        self._data.setdefault("settings", {})["run_on_startup"] = bool(enabled)
+        self.save()
+
     def get_message_mode(self) -> str:
         return self._data.get("messages", {}).get("mode", "default")
 

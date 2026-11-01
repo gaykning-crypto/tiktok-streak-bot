@@ -112,6 +112,18 @@ def test_monochrome_app_instantiation_and_features(tmp_path, monkeypatch):
             time.sleep(0.05)
         mock_engine.send_single_test_message.assert_called_with(user_id="user_1", message="🔥", name="Bob", log_callback=app.log)
 
+        # Test boot and send switches
+        assert hasattr(app, "boot_switch")
+        assert hasattr(app, "send_switch")
+
+        app.boot_launch_var.set(True)
+        app._toggle_boot_launch()
+        mock_config.set_run_on_startup.assert_called_with(True)
+
+        app.startup_send_var.set(False)
+        app._toggle_auto_send_startup()
+        mock_config.set_auto_send_on_startup.assert_called_with(False)
+
         # Test startup catchup check when streaks not sent today
         from datetime import datetime
         mock_config.get_auto_send_on_startup.return_value = True

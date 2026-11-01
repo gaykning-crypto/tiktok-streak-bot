@@ -12,6 +12,7 @@ from tiktok_bot.paths import get_log_path
 from tiktok_bot.config import ConfigManager
 from tiktok_bot.engine import TikTokEngine
 from tiktok_bot.scheduler import SchedulerEngine
+from tiktok_bot.startup import is_windows_startup_enabled, set_windows_startup
 
 ctk.set_appearance_mode("dark")
 
@@ -87,20 +88,48 @@ class MonochromeApp(ctk.CTk):
         save_btn = ctk.CTkButton(frame, text="SAVE SCHEDULE", font=FONT_MONO, fg_color=ACTIVE_BG, text_color=TEXT_WHITE, border_width=1, border_color=BORDER_COLOR, command=self._save_schedule)
         save_btn.pack(anchor="w", padx=15, pady=5)
 
+        # Launch & Boot Controls Frame
+        switches_frame = ctk.CTkFrame(frame, fg_color=BG_DARK, border_width=1, border_color=BORDER_COLOR)
+        switches_frame.pack(fill="x", padx=15, pady=(10, 5))
+
+        ctk.CTkLabel(switches_frame, text="[LAUNCH & BOOT TOGGLES]", font=FONT_HEADING, text_color=TEXT_WHITE).pack(anchor="w", padx=12, pady=(10, 4))
+
+        # Switch 1: Windows Boot Auto-Launch
+        is_boot_enabled = is_windows_startup_enabled() or self.config.get_run_on_startup()
+        self.boot_launch_var = ctk.BooleanVar(value=bool(is_boot_enabled))
+        self.boot_switch = ctk.CTkSwitch(
+            switches_frame,
+            text="START WITH WINDOWS (PC BOOT AUTO-LAUNCH)",
+            variable=self.boot_launch_var,
+            font=FONT_MONO,
+            text_color=TEXT_WHITE,
+            fg_color=ACTIVE_BG,
+            progress_color=BUTTON_WHITE,
+            button_color=TEXT_WHITE,
+            button_hover_color=BUTTON_WHITE_HOVER,
+            command=self._toggle_boot_launch
+        )
+        self.boot_switch.pack(anchor="w", padx=12, pady=6)
+
+        # Switch 2: Auto-Send on Launch (First of the Day)
         auto_send_val = bool(self.config.get_auto_send_on_startup())
         self.startup_send_var = ctk.BooleanVar(value=auto_send_val)
-        cb = ctk.CTkCheckBox(
-            frame,
-            text="AUTO-SEND ON PC BOOT / LAUNCH (Sends once per day if not sent yet)",
+        self.send_switch = ctk.CTkSwitch(
+            switches_frame,
+            text="AUTO-SEND FIRST OF THE DAY ON LAUNCH",
             variable=self.startup_send_var,
             font=FONT_MONO,
             text_color=TEXT_WHITE,
-            command=lambda: self.config.set_auto_send_on_startup(self.startup_send_var.get())
+            fg_color=ACTIVE_BG,
+            progress_color=BUTTON_WHITE,
+            button_color=TEXT_WHITE,
+            button_hover_color=BUTTON_WHITE_HOVER,
+            command=self._toggle_auto_send_startup
         )
-        cb.pack(anchor="w", padx=15, pady=(12, 5))
+        self.send_switch.pack(anchor="w", padx=12, pady=6)
 
         test_boot_btn = ctk.CTkButton(
-            frame,
+            switches_frame,
             text="⚡ TEST FIRST-OF-DAY AUTO-SEND (SELECTED FRIENDS)",
             font=FONT_MONO,
             fg_color=ACTIVE_BG,
@@ -109,7 +138,7 @@ class MonochromeApp(ctk.CTk):
             border_color=BORDER_COLOR,
             command=self._trigger_test_startup_send
         )
-        test_boot_btn.pack(anchor="w", padx=15, pady=(4, 10))
+        test_boot_btn.pack(anchor="w", padx=12, pady=(6, 12))
 
         info_box = ctk.CTkFrame(frame, fg_color=BG_DARK, border_width=1, border_color=BORDER_COLOR)
         info_box.pack(fill="x", padx=15, pady=15)
@@ -354,6 +383,26 @@ class MonochromeApp(ctk.CTk):
                 self.log("[Startup] All streaks already sent today. Zero duplicates needed.")
         except Exception as e:
             self.log(f"[Startup] Catchup notice: {e}")
+
+    def _toggle_boot_launch(self):
+        enabled = self.boot_launch_var.get()
+        self.config.set_run_on_startup(enabled)
+        ok = set_windows_startup(enabled)
+        if enabled:
+            if ok:
+                self.log("[Startup] Windows boot auto-launch enabled (app will start with Windows).")
+            else:
+                self.log("[Startup] Saved preference, but could not update Windows Run registry.")
+        else:
+            self.log("[Startup] Windows boot auto-launch disabled.")
+
+    def _toggle_auto_send_startup(self):
+        enabled = self.startup_send_var.get()
+        self.config.set_auto_send_on_startup(enabled)
+        if enabled:
+            self.log("[Startup] Auto-send on launch enabled (sends once daily if pending).")
+        else:
+            self.log("[Startup] Auto-send on launch disabled (only scheduled or manual run will send).")
 
     def _save_schedule(self):
         t = self.time_entry.get().strip()

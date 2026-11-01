@@ -1,0 +1,62 @@
+from unittest.mock import patch, MagicMock
+from pathlib import Path
+import sys
+from tiktok_bot.startup import (
+    get_target_executable_path,
+    is_windows_startup_enabled,
+    set_windows_startup,
+    APP_REG_NAME,
+    RUN_KEY_PATH
+)
+
+def test_get_target_executable_path_frozen(monkeypatch):
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", r"C:\Test\TikTokStreakBot.exe")
+    path = get_target_executable_path()
+    assert path == r'"C:\Test\TikTokStreakBot.exe"'
+
+def test_get_target_executable_path_dev(monkeypatch, tmp_path):
+    monkeypatch.setattr(sys, "frozen", False, raising=False)
+    path = get_target_executable_path()
+    assert path is not None
+    assert "python" in path.lower() or "tiktok" in path.lower()
+
+def test_is_windows_startup_enabled_non_windows(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "darwin")
+    assert is_windows_startup_enabled() is False
+
+def test_is_windows_startup_enabled_windows(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "win32")
+    mock_winreg = MagicMock()
+    mock_key = MagicMock()
+    mock_winreg.OpenKey.return_value.__enter__.return_value = mock_key
+    mock_winreg.QueryValueEx.return_value = (r'"C:\App.exe"', 1)
+    mock_winreg.HKEY_CURRENT_USER = 1234
+    mock_winreg.KEY_READ = 1
+
+    with patch.dict("sys.modules", {"winreg": mock_winreg}):
+        assert is_windows_startup_enabled() is True
+        mock_winreg.QueryValueEx.assert_called_with(mock_key, APP_REG_NAME)
+
+def test_set_windows_startup_enable_and_disable(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", r"C:\App.exe")
+
+    mock_winreg = MagicMock()
+    mock_key = MagicMock()
+    mock_winreg.OpenKey.return_value.__enter__.return_value = mock_key
+    mock_winreg.HKEY_CURRENT_USER = 1234
+    mock_winreg.KEY_SET_VALUE = 2
+    mock_winreg.REG_SZ = 1
+
+    with patch.dict("sys.modules", {"winreg": mock_winreg}):
+        # Test enabling
+        ok = set_windows_startup(True)
+        assert ok is True
+        mock_winreg.SetValueEx.assert_called_with(mock_key, APP_REG_NAME, 0, mock_winreg.REG_SZ, r'"C:\App.exe"')
+
+        # Test disabling
+        ok = set_windows_startup(False)
+        assert ok is True
+        mock_winreg.DeleteValue.assert_called_with(mock_key, APP_REG_NAME)
