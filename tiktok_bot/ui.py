@@ -325,6 +325,12 @@ class MonochromeApp(ctk.CTk):
         try:
             if not self.winfo_exists():
                 return
+            if getattr(self.engine, "is_session_expired", False):
+                self.status_badge.configure(text="[SESSION EXPIRED • RE-LOGIN]", text_color="#FF5555")
+                if hasattr(self, "login_btn") and self.login_btn.winfo_exists():
+                    self.login_btn.configure(text="RE-CONNECT TIKTOK", command=self._trigger_login)
+                return
+
             auth = self.engine.is_authenticated()
             if auth:
                 self.status_badge.configure(text="[CONNECTED ● ACTIVE]", text_color="#FFFFFF")
@@ -461,6 +467,7 @@ class MonochromeApp(ctk.CTk):
             self.log(f"Fetch error: {e}")
         finally:
             self._is_busy = False
+            self.post_to_main(self._update_status_indicator)
 
     def trigger_scheduled_run(self):
         """Coordinate scheduled run avoiding collision with ongoing operations."""
@@ -480,6 +487,7 @@ class MonochromeApp(ctk.CTk):
             self.log(f"Scheduled dispatch error: {e}")
         finally:
             self._is_busy = False
+            self.post_to_main(self._update_status_indicator)
 
     def _trigger_send_selected(self):
         if self._is_busy:
@@ -529,6 +537,7 @@ class MonochromeApp(ctk.CTk):
             self.log(f"Dispatch error: {e}")
         finally:
             self._is_busy = False
+            self.post_to_main(self._update_status_indicator)
 
     def _trigger_test_first_friend(self):
         if self._is_busy:
@@ -565,3 +574,4 @@ class MonochromeApp(ctk.CTk):
             self.log(f"Test send error: {e}")
         finally:
             self._is_busy = False
+            self.post_to_main(self._update_status_indicator)

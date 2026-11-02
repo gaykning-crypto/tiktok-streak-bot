@@ -513,3 +513,102 @@ def test_open_interactive_login_requires_positive_signal_and_saves_state(tmp_pat
         mock_context2.storage_state.assert_called_once_with(
             path=str(engine.profile_dir / "storage_state.json")
         )
+
+
+def test_engine_is_session_expired_flag(tmp_path, monkeypatch):
+    monkeypatch.setattr("tiktok_bot.config.get_config_path", lambda: tmp_path / "config.json")
+    monkeypatch.setattr("tiktok_bot.engine.get_browser_profile_dir", lambda: tmp_path / "browser_profile")
+    monkeypatch.setattr("tiktok_bot.engine.get_browsers_dir", lambda: tmp_path / "browsers")
+
+    cookies_dir = tmp_path / "browser_profile" / "Default" / "Network"
+    cookies_dir.mkdir(parents=True)
+    cookies_file = cookies_dir / "Cookies"
+    cookies_file.write_bytes(b"dummy_cookie_data")
+
+    cfg = ConfigManager()
+    engine = TikTokEngine(cfg)
+    assert engine.is_authenticated() is True
+
+    # When marked expired, is_authenticated must return False
+    engine.is_session_expired = True
+    assert engine.is_authenticated() is False
+
+
+def test_login_redirect_sets_session_expired_in_dispatch(tmp_path, monkeypatch):
+    monkeypatch.setattr("tiktok_bot.config.get_config_path", lambda: tmp_path / "config.json")
+    monkeypatch.setattr("tiktok_bot.engine.get_browser_profile_dir", lambda: tmp_path / "browser_profile")
+    monkeypatch.setattr("tiktok_bot.engine.get_browsers_dir", lambda: tmp_path / "browsers")
+
+    cfg = ConfigManager()
+    cfg.set_friend_target("u1", "Target Friend", True)
+    engine = TikTokEngine(cfg)
+
+    mock_page = MagicMock()
+    mock_page.url = "https://www.tiktok.com/login"
+    mock_context = MagicMock()
+    mock_context.pages = [mock_page]
+    mock_playwright = MagicMock()
+    mock_playwright.chromium.launch_persistent_context.return_value = mock_context
+    mock_ctx = MagicMock()
+    mock_ctx.__enter__.return_value = mock_playwright
+
+    logs = []
+    with patch("tiktok_bot.engine.sync_playwright", return_value=mock_ctx), \
+         patch.object(engine, "ensure_browser_installed"):
+        res = engine.dispatch_streaks_to_targets(force=True, log_callback=logs.append)
+        assert res == {}
+        assert engine.is_session_expired is True
+        assert any("session expired" in log.lower() for log in logs)
+
+
+def test_login_redirect_sets_session_expired_in_send_test(tmp_path, monkeypatch):
+    monkeypatch.setattr("tiktok_bot.config.get_config_path", lambda: tmp_path / "config.json")
+    monkeypatch.setattr("tiktok_bot.engine.get_browser_profile_dir", lambda: tmp_path / "browser_profile")
+    monkeypatch.setattr("tiktok_bot.engine.get_browsers_dir", lambda: tmp_path / "browsers")
+
+    cfg = ConfigManager()
+    engine = TikTokEngine(cfg)
+
+    mock_page = MagicMock()
+    mock_page.url = "https://www.tiktok.com/login?redirect_url=..."
+    mock_context = MagicMock()
+    mock_context.pages = [mock_page]
+    mock_playwright = MagicMock()
+    mock_playwright.chromium.launch_persistent_context.return_value = mock_context
+    mock_ctx = MagicMock()
+    mock_ctx.__enter__.return_value = mock_playwright
+
+    logs = []
+    with patch("tiktok_bot.engine.sync_playwright", return_value=mock_ctx), \
+         patch.object(engine, "ensure_browser_installed"):
+        ok = engine.send_single_test_message(user_id="u1", message="🔥", name="Friend", log_callback=logs.append)
+        assert ok is False
+        assert engine.is_session_expired is True
+        assert any("session expired" in log.lower() for log in logs)
+
+
+def test_find_conversation_item_auto_scrolls(tmp_path, monkeypatch):
+    monkeypatch.setattr("tiktok_bot.config.get_config_path", lambda: tmp_path / "config.json")
+    monkeypatch.setattr("tiktok_bot.engine.get_browser_profile_dir", lambda: tmp_path / "browser_profile")
+    monkeypatch.setattr("tiktok_bot.engine.get_browsers_dir", lambda: tmp_path / "browsers")
+
+    cfg = ConfigManager()
+    engine = TikTokEngine(cfg)
+
+    mock_page = MagicMock()
+    # 4 False results (initial conv-id & nickname check, 1st scroll conv-id & nickname check), then True on 2nd scroll
+    vis_seq = [False, False, False, False, True]
+    chat_elem = MagicMock()
+    chat_elem.is_visible.side_effect = lambda: vis_seq.pop(0) if vis_seq else True
+
+    filter_mock = MagicMock()
+    filter_mock.first = chat_elem
+
+    mock_loc = MagicMock()
+    mock_loc.first = chat_elem
+    mock_loc.filter.return_value = filter_mock
+    mock_page.locator.return_value = mock_loc
+
+    elem = engine._find_conversation_item(mock_page, "user_99", "Friend 99", max_scrolls=3)
+    assert elem is not None
+    assert mock_page.evaluate.called

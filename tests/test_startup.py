@@ -13,7 +13,7 @@ def test_get_target_executable_path_frozen(monkeypatch):
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     monkeypatch.setattr(sys, "executable", r"C:\Test\TikTokStreakBot.exe")
     path = get_target_executable_path()
-    assert path == r'"C:\Test\TikTokStreakBot.exe"'
+    assert path == r'"C:\Test\TikTokStreakBot.exe" --minimized'
 
 def test_get_target_executable_path_dev(monkeypatch, tmp_path):
     monkeypatch.setattr(sys, "frozen", False, raising=False)
@@ -54,7 +54,7 @@ def test_set_windows_startup_enable_and_disable(monkeypatch):
         # Test enabling
         ok = set_windows_startup(True)
         assert ok is True
-        mock_winreg.SetValueEx.assert_called_with(mock_key, APP_REG_NAME, 0, mock_winreg.REG_SZ, r'"C:\App.exe"')
+        mock_winreg.SetValueEx.assert_called_with(mock_key, APP_REG_NAME, 0, mock_winreg.REG_SZ, r'"C:\App.exe" --minimized')
 
         # Test disabling
         ok = set_windows_startup(False)

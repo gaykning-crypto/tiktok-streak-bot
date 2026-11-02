@@ -20,10 +20,14 @@ class TikTokEngine:
         self.profile_dir = get_browser_profile_dir()
         self.browsers_dir = get_browsers_dir()
         self.storage_state_path = Path(storage_state_path) if storage_state_path else None
+        self.is_session_expired = False
         os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(self.browsers_dir)
 
     def is_authenticated(self) -> bool:
         """Check if browser profile contains stored storage state or non-empty cookies."""
+        if self.is_session_expired:
+            return False
+
         if self.storage_state_path and self.storage_state_path.exists():
             return True
 
@@ -129,6 +133,7 @@ class TikTokEngine:
                     time.sleep(1.0)
             
             if authenticated:
+                self.is_session_expired = False
                 try:
                     context.storage_state(path=str(self.profile_dir / "storage_state.json"))
                 except Exception as e:
@@ -146,6 +151,7 @@ class TikTokEngine:
 
     def disconnect(self) -> None:
         """Clear authenticated session profile to allow unpairing/re-login."""
+        self.is_session_expired = False
         storage_state = self.profile_dir / "storage_state.json"
         if storage_state.exists():
             try:
@@ -173,6 +179,10 @@ class TikTokEngine:
             page = context.pages[0] if context.pages else context.new_page()
             try:
                 page.goto(TIKTOK_MESSAGES_URL, timeout=30000)
+                if "login" in page.url.lower():
+                    self.is_session_expired = True
+                    print("[Engine] Session expired or redirected to login.")
+                    return []
                 try:
                     page.wait_for_selector("[data-e2e='dm-new-conversation-item'], [data-e2e='chat-item']", timeout=15000)
                 except Exception:
@@ -254,6 +264,68 @@ class TikTokEngine:
                     pass
         return results
 
+    def _find_conversation_item(self, page, user_id: str, name: str = "", max_scrolls: int = 5):
+        """Find a conversation item by user_id or nickname, auto-scrolling if virtualized offscreen."""
+        def _get_candidate():
+            try:
+                elem = page.locator(f"[data-conv-id='{user_id}']").first
+                if hasattr(elem, "is_visible") and elem.is_visible():
+                    return elem
+            except Exception:
+                pass
+            if name:
+                try:
+                    elem = page.locator(
+                        "[data-e2e='dm-new-conversation-item'], [data-e2e='chat-item'], div[class*='DivItemContainer']"
+                    ).filter(has_text=name).first
+                    if hasattr(elem, "is_visible") and elem.is_visible():
+                        return elem
+                except Exception:
+                    pass
+            return None
+
+        found = _get_candidate()
+        if found:
+            return found
+
+        # Auto-scroll conversation list to hydrate offscreen items
+        for _ in range(max_scrolls):
+            try:
+                if hasattr(page, "evaluate"):
+                    page.evaluate("""() => {
+                        const list = document.querySelector("[data-e2e='dm-new-conversation-list']") || 
+                                     document.querySelector("[data-e2e='chat-list']") ||
+                                     document.querySelector("div[class*='DivItemContainer']")?.parentElement;
+                        if (list) {
+                            list.scrollTop += 350;
+                        } else {
+                            window.scrollBy(0, 350);
+                        }
+                    }""")
+                if hasattr(page, "wait_for_timeout"):
+                    page.wait_for_timeout(350)
+                else:
+                    time.sleep(0.35)
+                found = _get_candidate()
+                if found:
+                    return found
+            except Exception:
+                break
+
+        # Reset scroll position
+        try:
+            if hasattr(page, "evaluate"):
+                page.evaluate("""() => {
+                    const list = document.querySelector("[data-e2e='dm-new-conversation-list']") || 
+                                 document.querySelector("[data-e2e='chat-list']") ||
+                                 document.querySelector("div[class*='DivItemContainer']")?.parentElement;
+                    if (list) list.scrollTop = 0;
+                }""")
+        except Exception:
+            pass
+
+        return None
+
     def dispatch_streaks_to_targets(self, force: bool = False, log_callback: Optional[Callable[[str], None]] = None) -> Dict[str, bool]:
         """Dispatch streak messages to all enabled targets."""
         targets = self.config.get_friend_targets()
@@ -295,6 +367,12 @@ class TikTokEngine:
             try:
                 page.goto(TIKTOK_MESSAGES_URL, timeout=30000)
                 page.wait_for_load_state("domcontentloaded")
+                if "login" in page.url.lower():
+                    self.is_session_expired = True
+                    if log_callback:
+                        log_callback("✗ TikTok session expired. Redirected to login page.")
+                        log_callback("Please click 'CONNECT TIKTOK' in the top right to re-login.")
+                    return {}
                 try:
                     page.wait_for_selector("[data-e2e='dm-new-conversation-item'], [data-e2e='chat-item'], div[class*='DivItemContainer']", timeout=15000)
                 except Exception as e:
@@ -314,16 +392,16 @@ class TikTokEngine:
                         log_callback(f"Sending '{msg}' to {name}...")
                     
                     try:
-                        # Find chat element by conv-id or text
-                        chat_elem = page.locator(f"[data-conv-id='{user_id}']").first
-                        if not chat_elem.is_visible():
-                            chat_elem = page.locator("[data-e2e='dm-new-conversation-item'], [data-e2e='chat-item'], div[class*='DivItemContainer']").filter(has_text=name).first
+                        # Find chat element with auto-scrolling support
+                        chat_elem = self._find_conversation_item(page, user_id, name)
                         
-                        if chat_elem.is_visible():
+                        if chat_elem and chat_elem.is_visible():
                             chat_elem.click()
                             time.sleep(0.5)
                             
                             input_box = page.locator("div[data-e2e='dm-new-input-editor'] div[contenteditable='true'], div[contenteditable='true'], div[data-e2e='chat-input']").first
+                            input_box.focus()
+                            time.sleep(0.1)
                             input_box.fill(msg)
                             input_box.press("Enter")
                             time.sleep(1.0)
@@ -375,21 +453,25 @@ class TikTokEngine:
             try:
                 page.goto(TIKTOK_MESSAGES_URL, timeout=30000)
                 page.wait_for_load_state("domcontentloaded")
+                if "login" in page.url.lower():
+                    self.is_session_expired = True
+                    if log_callback:
+                        log_callback("[TEST] ✗ Session expired. TikTok redirected to login. Please click 'CONNECT TIKTOK' to re-authenticate.")
+                    return False
                 try:
-                    page.wait_for_selector("[data-e2e='dm-new-conversation-item'], [data-e2e='chat-item']", timeout=15000)
+                    page.wait_for_selector("[data-e2e='dm-new-conversation-item'], [data-e2e='chat-item'], div[class*='DivItemContainer']", timeout=15000)
                 except Exception:
                     pass
                 
-                chat_elem = page.locator(f"[data-conv-id='{user_id}']").first
-                if not chat_elem.is_visible():
-                    chat_elem = page.locator("[data-e2e='dm-new-conversation-item'], [data-e2e='chat-item']").filter(has_text=target_name).first
+                chat_elem = self._find_conversation_item(page, user_id, target_name)
                 
-                if chat_elem.is_visible():
+                if chat_elem and chat_elem.is_visible():
                     chat_elem.click()
                     time.sleep(0.5)
                     
                     input_box = page.locator("div[data-e2e='dm-new-input-editor'] div[contenteditable='true'], div[contenteditable='true'], div[data-e2e='chat-input']").first
                     input_box.focus()
+                    time.sleep(0.1)
                     input_box.fill(message)
                     input_box.press("Enter")
                     time.sleep(1.0)

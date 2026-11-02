@@ -129,3 +129,20 @@ def test_ensure_single_instance_prevents_duplicate():
         mock_exit.assert_called_once_with(0)
 
     s1.close()
+
+
+def test_main_execution_minimized_flag():
+    import sys
+    from tiktok_bot.main import main
+
+    with patch("tiktok_bot.main.ensure_single_instance", return_value=None), \
+         patch("tiktok_bot.main.ConfigManager"), \
+         patch("tiktok_bot.main.TikTokEngine"), \
+         patch("tiktok_bot.main.SchedulerEngine"), \
+         patch("tiktok_bot.main.MonochromeApp") as mock_app, \
+         patch("tiktok_bot.main.create_tray_icon", return_value=None), \
+         patch.object(sys, "argv", ["TikTokStreakBot.exe", "--minimized"]):
+
+        mock_app_inst = mock_app.return_value
+        main()
+        mock_app_inst.withdraw.assert_called_once()

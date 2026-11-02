@@ -11,21 +11,21 @@ RUN_KEY_PATH = r"Software\Microsoft\Windows\CurrentVersion\Run"
 def get_target_executable_path() -> Optional[str]:
     """Return the absolute path of the executable or script to launch at startup."""
     if getattr(sys, "frozen", False):
-        return f'"{sys.executable}"'
+        return f'"{sys.executable}" --minimized'
     
     # In dev mode, prefer downloaded or dist standalone exe if present
     downloads_exe = Path.home() / "Downloads" / "TikTokStreakBot" / "TikTokStreakBot.exe"
     if downloads_exe.exists():
-        return f'"{downloads_exe}"'
+        return f'"{downloads_exe}" --minimized'
     
     dist_exe = Path(__file__).resolve().parent.parent / "dist" / "TikTokStreakBot" / "TikTokStreakBot.exe"
     if dist_exe.exists():
-        return f'"{dist_exe}"'
+        return f'"{dist_exe}" --minimized'
     
     # Fallback to python + main.py
     main_py = Path(__file__).resolve().parent / "main.py"
     if main_py.exists():
-        return f'"{sys.executable}" "{main_py}"'
+        return f'"{sys.executable}" "{main_py}" --minimized'
     
     return None
 

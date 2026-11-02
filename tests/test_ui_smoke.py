@@ -84,6 +84,12 @@ def test_monochrome_app_instantiation_and_features(tmp_path, monkeypatch):
         app._update_status_indicator()
         assert "[DISCONNECTED]" in app.status_badge.cget("text")
 
+        # Test session expired status
+        mock_engine.is_session_expired = True
+        app._update_status_indicator()
+        assert "SESSION EXPIRED" in app.status_badge.cget("text")
+        mock_engine.is_session_expired = False
+
         # Test trigger_scheduled_run concurrency & busy deferral
         app._is_busy = True
         app.trigger_scheduled_run()

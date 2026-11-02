@@ -4,6 +4,14 @@ import socket
 import sys
 import threading
 from typing import Optional
+
+if sys.platform == "win32" and hasattr(sys.stdout, "reconfigure"):
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
 from tiktok_bot.config import ConfigManager
 from tiktok_bot.engine import TikTokEngine
 from tiktok_bot.scheduler import SchedulerEngine
@@ -115,6 +123,11 @@ def main():
 
         tray_thread = threading.Thread(target=tray_icon.run, daemon=True)
         tray_thread.start()
+
+    if "--minimized" in sys.argv:
+        app.withdraw()
+        if hasattr(app, "log"):
+            app.log("App launched minimized in background system tray.")
 
     try:
         app.mainloop()
