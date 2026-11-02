@@ -109,3 +109,13 @@ def test_config_manager_lock_and_thread_safety(tmp_path, monkeypatch):
     assert len(errors) == 0
     targets = cfg.get_friend_targets()
     assert len(targets) == 125
+
+
+def test_sleep_after_dispatch_setting(tmp_path, monkeypatch):
+    test_cfg = tmp_path / "config.json"
+    monkeypatch.setattr("tiktok_bot.config.get_config_path", lambda: test_cfg)
+
+    cfg = ConfigManager()
+    assert cfg.get_sleep_after_dispatch() is False
+    cfg.set_sleep_after_dispatch(True)
+    assert cfg.get_sleep_after_dispatch() is True

@@ -29,7 +29,8 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     },
     "settings": {
         "minimize_to_tray": True,
-        "run_on_startup": False
+        "run_on_startup": False,
+        "sleep_after_dispatch": False
     }
 }
 
@@ -115,6 +116,13 @@ class ConfigManager:
 
     def set_run_on_startup(self, enabled: bool) -> None:
         self._data.setdefault("settings", {})["run_on_startup"] = bool(enabled)
+        self.save()
+
+    def get_sleep_after_dispatch(self) -> bool:
+        return bool(self._data.get("settings", {}).get("sleep_after_dispatch", False))
+
+    def set_sleep_after_dispatch(self, enabled: bool) -> None:
+        self._data.setdefault("settings", {})["sleep_after_dispatch"] = bool(enabled)
         self.save()
 
     def get_message_mode(self) -> str:
