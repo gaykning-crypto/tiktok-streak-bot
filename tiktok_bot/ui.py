@@ -30,6 +30,7 @@ class MonochromeApp(ctk.CTk):
 
         self._filter_text = ""
         self._is_busy = False
+        self._pending_sleep_id = None
         self._action_queue = queue.Queue()
         self._poll_ui_queue()
         self._build_header()
@@ -128,6 +129,23 @@ class MonochromeApp(ctk.CTk):
         )
         self.send_switch.pack(anchor="w", padx=12, pady=6)
 
+        # Switch 3: Put PC to Sleep After Daily Dispatch
+        auto_sleep_val = bool(self.config.get_sleep_after_dispatch())
+        self.sleep_dispatch_var = ctk.BooleanVar(value=auto_sleep_val)
+        self.sleep_switch = ctk.CTkSwitch(
+            switches_frame,
+            text="PUT PC TO SLEEP AFTER DAILY DISPATCH (FOR LAPTOPS)",
+            variable=self.sleep_dispatch_var,
+            font=FONT_MONO,
+            text_color=TEXT_WHITE,
+            fg_color=ACTIVE_BG,
+            progress_color=BUTTON_WHITE,
+            button_color=TEXT_WHITE,
+            button_hover_color=BUTTON_WHITE_HOVER,
+            command=self._toggle_sleep_after_dispatch
+        )
+        self.sleep_switch.pack(anchor="w", padx=12, pady=6)
+
         test_boot_btn = ctk.CTkButton(
             switches_frame,
             text="⚡ TEST FIRST-OF-DAY AUTO-SEND (SELECTED FRIENDS)",
@@ -146,6 +164,7 @@ class MonochromeApp(ctk.CTk):
         ctk.CTkLabel(info_box, text="[AUTO-CONFIG DEFAULTS]", font=FONT_HEADING, text_color=TEXT_WHITE).pack(anchor="w", padx=10, pady=(10, 4))
         ctk.CTkLabel(info_box, text="• If unconfigured, the app automatically dispatches streaks at 23:00 (11:00 PM) before midnight.", font=FONT_MONO, text_color=TEXT_MUTED).pack(anchor="w", padx=10, pady=2)
         ctk.CTkLabel(info_box, text="• If PC is off at midnight, Boot Auto-Send dispatches streaks once on first boot of the day.", font=FONT_MONO, text_color=TEXT_MUTED).pack(anchor="w", padx=10, pady=2)
+        ctk.CTkLabel(info_box, text="• Auto-Sleep: If enabled, puts notebook to sleep 30 seconds after daily streaks complete.", font=FONT_MONO, text_color=TEXT_MUTED).pack(anchor="w", padx=10, pady=2)
         ctk.CTkLabel(info_box, text="• Strict date check prevents duplicate messages on PC reboot or app restart.", font=FONT_MONO, text_color=TEXT_MUTED).pack(anchor="w", padx=10, pady=2)
         ctk.CTkLabel(info_box, text="• Scheduling runs strictly on local system clock with zero drift.", font=FONT_MONO, text_color=TEXT_MUTED).pack(anchor="w", padx=10, pady=2)
         ctk.CTkLabel(info_box, text="• Fast direct message sending is enabled (zero artificial delay).", font=FONT_MONO, text_color=TEXT_MUTED).pack(anchor="w", padx=10, pady=(2, 10))
@@ -410,6 +429,32 @@ class MonochromeApp(ctk.CTk):
         else:
             self.log("[Startup] Auto-send on launch disabled (only scheduled or manual run will send).")
 
+    def _toggle_sleep_after_dispatch(self):
+        enabled = self.sleep_dispatch_var.get()
+        self.config.set_sleep_after_dispatch(enabled)
+        if enabled:
+            self.log("[Power] Auto-sleep enabled (PC will enter sleep 30s after daily dispatch finishes).")
+        else:
+            self.log("[Power] Auto-sleep disabled.")
+
+    def _trigger_delayed_sleep(self):
+        if not self.config.get_sleep_after_dispatch():
+            return
+        from tiktok_bot.power import sleep_system
+        self.log("[Power] Daily streak dispatch finished. Entering PC sleep in 30 seconds...")
+        if self._pending_sleep_id is not None:
+            try:
+                self.after_cancel(self._pending_sleep_id)
+            except Exception:
+                pass
+
+        def _do_sleep():
+            if self.config.get_sleep_after_dispatch():
+                self.log("[Power] Suspending PC to Sleep now...")
+                sleep_system()
+
+        self._pending_sleep_id = self.after(30000, _do_sleep)
+
     def _save_schedule(self):
         t = self.time_entry.get().strip()
         parts = t.split(":")
@@ -488,6 +533,7 @@ class MonochromeApp(ctk.CTk):
         finally:
             self._is_busy = False
             self.post_to_main(self._update_status_indicator)
+            self.post_to_main(self._trigger_delayed_sleep)
 
     def _trigger_send_selected(self):
         if self._is_busy:

@@ -121,6 +121,7 @@ def test_monochrome_app_instantiation_and_features(tmp_path, monkeypatch):
         # Test boot and send switches
         assert hasattr(app, "boot_switch")
         assert hasattr(app, "send_switch")
+        assert hasattr(app, "sleep_switch")
 
         app.boot_launch_var.set(True)
         app._toggle_boot_launch()
@@ -129,6 +130,19 @@ def test_monochrome_app_instantiation_and_features(tmp_path, monkeypatch):
         app.startup_send_var.set(False)
         app._toggle_auto_send_startup()
         mock_config.set_auto_send_on_startup.assert_called_with(False)
+
+        app.sleep_dispatch_var.set(True)
+        app._toggle_sleep_after_dispatch()
+        mock_config.set_sleep_after_dispatch.assert_called_with(True)
+
+        mock_config.get_sleep_after_dispatch.return_value = True
+        app._trigger_delayed_sleep()
+        app.update()
+        assert "Entering PC sleep in 30 seconds" in app.log_box.get("1.0", "end")
+        # Cancel pending sleep timer to clean up
+        if app._pending_sleep_id is not None:
+            app.after_cancel(app._pending_sleep_id)
+            app._pending_sleep_id = None
 
         # Test startup catchup check when streaks not sent today
         from datetime import datetime
