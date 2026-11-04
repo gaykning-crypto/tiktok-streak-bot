@@ -612,3 +612,69 @@ def test_find_conversation_item_auto_scrolls(tmp_path, monkeypatch):
     elem = engine._find_conversation_item(mock_page, "user_99", "Friend 99", max_scrolls=3)
     assert elem is not None
     assert mock_page.evaluate.called
+
+
+def test_dispatch_streaks_clears_session_expired_when_valid_and_sent(tmp_path, monkeypatch):
+    monkeypatch.setattr("tiktok_bot.config.get_config_path", lambda: tmp_path / "config.json")
+    monkeypatch.setattr("tiktok_bot.engine.get_browser_profile_dir", lambda: tmp_path / "browser_profile")
+    monkeypatch.setattr("tiktok_bot.engine.get_browsers_dir", lambda: tmp_path / "browsers")
+
+    cfg = ConfigManager()
+    cfg.set_friend_target("u1", "Friend", True)
+    engine = TikTokEngine(cfg)
+    engine.is_session_expired = True
+
+    mock_page = MagicMock()
+    mock_page.url = "https://www.tiktok.com/messages"
+    chat_elem = MagicMock()
+    chat_elem.is_visible.return_value = True
+    input_box = MagicMock()
+
+    mock_loc = MagicMock()
+    mock_loc.first = chat_elem
+    mock_page.locator.return_value = mock_loc
+
+    mock_context = MagicMock()
+    mock_context.pages = [mock_page]
+    mock_playwright = MagicMock()
+    mock_playwright.chromium.launch_persistent_context.return_value = mock_context
+    mock_ctx = MagicMock()
+    mock_ctx.__enter__.return_value = mock_playwright
+
+    with patch("tiktok_bot.engine.sync_playwright", return_value=mock_ctx), \
+         patch.object(engine, "ensure_browser_installed"):
+        res = engine.dispatch_streaks_to_targets(force=True)
+        assert res.get("u1") is True
+        assert engine.is_session_expired is False
+
+
+def test_send_single_test_message_clears_session_expired(tmp_path, monkeypatch):
+    monkeypatch.setattr("tiktok_bot.config.get_config_path", lambda: tmp_path / "config.json")
+    monkeypatch.setattr("tiktok_bot.engine.get_browser_profile_dir", lambda: tmp_path / "browser_profile")
+    monkeypatch.setattr("tiktok_bot.engine.get_browsers_dir", lambda: tmp_path / "browsers")
+
+    cfg = ConfigManager()
+    engine = TikTokEngine(cfg)
+    engine.is_session_expired = True
+
+    mock_page = MagicMock()
+    mock_page.url = "https://www.tiktok.com/messages"
+    chat_elem = MagicMock()
+    chat_elem.is_visible.return_value = True
+
+    mock_loc = MagicMock()
+    mock_loc.first = chat_elem
+    mock_page.locator.return_value = mock_loc
+
+    mock_context = MagicMock()
+    mock_context.pages = [mock_page]
+    mock_playwright = MagicMock()
+    mock_playwright.chromium.launch_persistent_context.return_value = mock_context
+    mock_ctx = MagicMock()
+    mock_ctx.__enter__.return_value = mock_playwright
+
+    with patch("tiktok_bot.engine.sync_playwright", return_value=mock_ctx), \
+         patch.object(engine, "ensure_browser_installed"):
+        ok = engine.send_single_test_message(user_id="u1", message="🔥", name="Friend")
+        assert ok is True
+        assert engine.is_session_expired is False

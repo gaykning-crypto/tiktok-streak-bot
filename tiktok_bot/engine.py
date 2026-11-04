@@ -111,7 +111,7 @@ class TikTokEngine:
                     if "login" not in url:
                         positive_signal = False
                         try:
-                            locator = page.locator("header a[href*='@'], [data-e2e='profile-icon'], div[data-e2e='chat-item']")
+                            locator = page.locator("header a[href*='@'], [data-e2e='profile-icon'], div[data-e2e='chat-item'], [data-e2e='dm-new-conversation-item'], div[class*='DivItemContainer'], [data-e2e='inbox-icon']")
                             positive_signal = bool(locator.first.is_visible())
                         except Exception:
                             positive_signal = False
@@ -183,6 +183,8 @@ class TikTokEngine:
                     self.is_session_expired = True
                     print("[Engine] Session expired or redirected to login.")
                     return []
+                else:
+                    self.is_session_expired = False
                 try:
                     page.wait_for_selector("[data-e2e='dm-new-conversation-item'], [data-e2e='chat-item']", timeout=15000)
                 except Exception:
@@ -373,6 +375,8 @@ class TikTokEngine:
                         log_callback("✗ TikTok session expired. Redirected to login page.")
                         log_callback("Please click 'CONNECT TIKTOK' in the top right to re-login.")
                     return {}
+                else:
+                    self.is_session_expired = False
                 try:
                     page.wait_for_selector("[data-e2e='dm-new-conversation-item'], [data-e2e='chat-item'], div[class*='DivItemContainer']", timeout=15000)
                 except Exception as e:
@@ -407,6 +411,7 @@ class TikTokEngine:
                             time.sleep(1.0)
                             
                             self.config.record_streak_sent(user_id)
+                            self.is_session_expired = False
                             results[user_id] = True
                             if log_callback:
                                 log_callback(f"✓ Sent streak to {name}")
@@ -458,6 +463,8 @@ class TikTokEngine:
                     if log_callback:
                         log_callback("[TEST] ✗ Session expired. TikTok redirected to login. Please click 'CONNECT TIKTOK' to re-authenticate.")
                     return False
+                else:
+                    self.is_session_expired = False
                 try:
                     page.wait_for_selector("[data-e2e='dm-new-conversation-item'], [data-e2e='chat-item'], div[class*='DivItemContainer']", timeout=15000)
                 except Exception:
@@ -477,6 +484,7 @@ class TikTokEngine:
                     time.sleep(1.0)
                     
                     self.config.record_streak_sent(user_id)
+                    self.is_session_expired = False
                     success = True
                     if log_callback:
                         log_callback(f"[TEST] ✓ Test message '{message}' sent successfully to {target_name}!")

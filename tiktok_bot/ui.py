@@ -379,6 +379,13 @@ class MonochromeApp(ctk.CTk):
             mins = (secs % 3600) // 60
             s = secs % 60
             self.countdown_label.configure(text=f"Next: {hours:02d}:{mins:02d}:{s:02d}")
+
+            # Periodically sync auth status badge (every 3 seconds)
+            self._sync_ticker = getattr(self, "_sync_ticker", 0) + 1
+            if self._sync_ticker >= 3:
+                self._sync_ticker = 0
+                self._update_status_indicator()
+
             self.after(1000, self._refresh_countdown)
         except Exception:
             pass
