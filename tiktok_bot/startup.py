@@ -46,8 +46,23 @@ def is_windows_startup_enabled() -> bool:
         return False
 
 
+def cleanup_legacy_startup_shortcut() -> None:
+    """Remove legacy .lnk shortcut from Windows Startup folder to prevent duplicate entries."""
+    if sys.platform != "win32":
+        return
+    try:
+        appdata = os.environ.get("APPDATA")
+        if appdata:
+            lnk = Path(appdata) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup" / f"{APP_REG_NAME}.lnk"
+            if lnk.exists():
+                lnk.unlink()
+    except Exception:
+        pass
+
+
 def set_windows_startup(enabled: bool) -> bool:
     """Add or remove the app from HKCU Run registry key."""
+    cleanup_legacy_startup_shortcut()
     if sys.platform != "win32":
         return False
     try:

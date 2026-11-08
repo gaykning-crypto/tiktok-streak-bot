@@ -60,3 +60,18 @@ def test_set_windows_startup_enable_and_disable(monkeypatch):
         ok = set_windows_startup(False)
         assert ok is True
         mock_winreg.DeleteValue.assert_called_with(mock_key, APP_REG_NAME)
+
+
+def test_cleanup_legacy_startup_shortcut(tmp_path, monkeypatch):
+    from tiktok_bot.startup import cleanup_legacy_startup_shortcut
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+
+    startup_dir = tmp_path / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup"
+    startup_dir.mkdir(parents=True)
+    legacy_lnk = startup_dir / f"{APP_REG_NAME}.lnk"
+    legacy_lnk.write_bytes(b"shortcut")
+    assert legacy_lnk.exists()
+
+    cleanup_legacy_startup_shortcut()
+    assert not legacy_lnk.exists()
