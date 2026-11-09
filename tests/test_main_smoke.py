@@ -65,6 +65,7 @@ def test_main_execution_without_tray():
     from tiktok_bot.main import main
 
     with patch("tiktok_bot.main.ensure_single_instance", return_value=None), \
+         patch("tiktok_bot.main.cleanup_legacy_startup_shortcut") as mock_cleanup, \
          patch("tiktok_bot.main.ConfigManager") as mock_cfg, \
          patch("tiktok_bot.main.TikTokEngine") as mock_eng, \
          patch("tiktok_bot.main.SchedulerEngine") as mock_sched, \
@@ -77,6 +78,7 @@ def test_main_execution_without_tray():
         mock_tray.return_value = None
 
         main()
+        mock_cleanup.assert_called_once()
 
         mock_sched_inst.start.assert_called_once()
         # Verify the callback passed to scheduler.start works

@@ -399,7 +399,7 @@ class MonochromeApp(ctk.CTk):
 
     def _needs_streak_today(self) -> bool:
         targets = self.config.get_friend_targets()
-        enabled = [info for info in targets.values() if info.get("enabled", True)]
+        enabled = [info for info in targets.values() if info.get("enabled", False)]
         if not enabled:
             return False
         today = datetime.now().strftime("%Y-%m-%d")
@@ -433,6 +433,9 @@ class MonochromeApp(ctk.CTk):
                 return
             if not self.engine.is_authenticated():
                 return
+            if self._is_busy:
+                self.after(5000, self._check_startup_catchup)
+                return
             if self._needs_streak_today():
                 self.log("[Startup] Streaks have not been sent yet today. Auto-dispatching now...")
                 self.trigger_scheduled_run()
@@ -458,6 +461,7 @@ class MonochromeApp(ctk.CTk):
         self.config.set_auto_send_on_startup(enabled)
         if enabled:
             self.log("[Startup] Auto-send on launch enabled (sends once daily if pending).")
+            self._check_startup_catchup()
         else:
             self.log("[Startup] Auto-send on launch disabled (only scheduled or manual run will send).")
 
@@ -515,6 +519,8 @@ class MonochromeApp(ctk.CTk):
             self.log("Opening login window...")
             ok = self.engine.open_interactive_login(log_callback=self.log)
             self.post_to_main(self._update_status_indicator)
+            if ok:
+                self.post_to_main(self._check_startup_catchup)
         except Exception as e:
             self.log(f"Login error: {e}")
         finally:

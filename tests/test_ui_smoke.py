@@ -162,6 +162,12 @@ def test_monochrome_app_instantiation_and_features(tmp_path, monkeypatch):
         }
         assert app._needs_streak_today() is True
 
+        # Test _needs_streak_today returns False when enabled is missing or False
+        mock_config.get_friend_targets.return_value = {
+            "u1": {"name": "Alice", "last_sent": "2026-01-01T00:00:00"}
+        }
+        assert app._needs_streak_today() is False
+
         # Test startup catchup check when already sent today
         mock_engine.is_authenticated.return_value = True
         today_str = datetime.now().strftime("%Y-%m-%d")
@@ -172,6 +178,27 @@ def test_monochrome_app_instantiation_and_features(tmp_path, monkeypatch):
         app._check_startup_catchup()
         app.update()
         assert "Zero duplicates needed" in app.log_box.get("1.0", "end")
+
+        # Test startup catchup defers when busy
+        app._is_busy = True
+        app.after = MagicMock()
+        app._check_startup_catchup()
+        app.after.assert_called_with(5000, app._check_startup_catchup)
+        app._is_busy = False
+
+        # Test login completion triggers catchup
+        mock_engine.open_interactive_login.return_value = True
+        app._check_startup_catchup = MagicMock()
+        app._run_login()
+        app._poll_ui_queue()
+        app.update()
+        app._check_startup_catchup.assert_called_once()
+
+        # Test toggle auto_send_startup triggers catchup when enabled
+        app.startup_send_var.set(True)
+        app._check_startup_catchup.reset_mock()
+        app._toggle_auto_send_startup()
+        app._check_startup_catchup.assert_called_once()
 
         # Test trigger test startup send button
         app._trigger_test_startup_send()

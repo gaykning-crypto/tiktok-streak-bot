@@ -276,6 +276,17 @@ class TikTokEngine:
             except Exception:
                 pass
             if name:
+                # 1. Target nickname sub-element specifically to avoid matching message snippets
+                try:
+                    nickname_sub = "[data-e2e='dm-new-conversation-nickname'], [class*='SpanNicknameText'], [class*='PInfoNickname'], [data-e2e='chat-item-name']"
+                    elem = page.locator(
+                        "[data-e2e='dm-new-conversation-item'], [data-e2e='chat-item'], div[class*='DivItemContainer']"
+                    ).filter(has=page.locator(nickname_sub, has_text=name)).first
+                    if hasattr(elem, "is_visible") and elem.is_visible():
+                        return elem
+                except Exception:
+                    pass
+                # 2. Fallback to broad container match if specific nickname selector not present
                 try:
                     elem = page.locator(
                         "[data-e2e='dm-new-conversation-item'], [data-e2e='chat-item'], div[class*='DivItemContainer']"

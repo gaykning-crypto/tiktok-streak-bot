@@ -15,6 +15,7 @@ if sys.platform == "win32" and hasattr(sys.stdout, "reconfigure"):
 from tiktok_bot.config import ConfigManager
 from tiktok_bot.engine import TikTokEngine
 from tiktok_bot.scheduler import SchedulerEngine
+from tiktok_bot.startup import cleanup_legacy_startup_shortcut
 from tiktok_bot.ui import MonochromeApp
 
 SINGLE_INSTANCE_PORT = 49228
@@ -97,6 +98,7 @@ def create_tray_icon(app, scheduler):
 
 
 def main():
+    cleanup_legacy_startup_shortcut()
     server_sock = ensure_single_instance()
 
     config = ConfigManager()

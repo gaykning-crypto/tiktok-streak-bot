@@ -614,6 +614,41 @@ def test_find_conversation_item_auto_scrolls(tmp_path, monkeypatch):
     assert mock_page.evaluate.called
 
 
+def test_find_conversation_item_prefers_nickname_sub_element(tmp_path, monkeypatch):
+    monkeypatch.setattr("tiktok_bot.config.get_config_path", lambda: tmp_path / "config.json")
+    monkeypatch.setattr("tiktok_bot.engine.get_browser_profile_dir", lambda: tmp_path / "browser_profile")
+    monkeypatch.setattr("tiktok_bot.engine.get_browsers_dir", lambda: tmp_path / "browsers")
+
+    cfg = ConfigManager()
+    engine = TikTokEngine(cfg)
+
+    mock_page = MagicMock()
+    chat_elem = MagicMock()
+    chat_elem.is_visible.return_value = True
+
+    filter_mock = MagicMock()
+    filter_mock.first = chat_elem
+
+    conv_id_loc = MagicMock()
+    conv_id_elem = MagicMock()
+    conv_id_elem.is_visible.return_value = False
+    conv_id_loc.first = conv_id_elem
+
+    nickname_loc = MagicMock()
+    nickname_loc.filter.return_value = filter_mock
+
+    def fake_locator(selector, **kwargs):
+        if "data-conv-id" in selector:
+            return conv_id_loc
+        return nickname_loc
+
+    mock_page.locator.side_effect = fake_locator
+
+    elem = engine._find_conversation_item(mock_page, "user_1", "Alice")
+    assert elem == chat_elem
+    assert nickname_loc.filter.called
+
+
 def test_dispatch_streaks_clears_session_expired_when_valid_and_sent(tmp_path, monkeypatch):
     monkeypatch.setattr("tiktok_bot.config.get_config_path", lambda: tmp_path / "config.json")
     monkeypatch.setattr("tiktok_bot.engine.get_browser_profile_dir", lambda: tmp_path / "browser_profile")
