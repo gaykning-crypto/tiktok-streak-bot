@@ -190,6 +190,54 @@ def test_monochrome_app_instantiation_and_features(tmp_path, monkeypatch):
             time.sleep(0.05)
         mock_engine.dispatch_streaks_to_targets.assert_called_with(force=False, log_callback=app.log)
 
+        # --- Test Midnight & Wake Day Rollover ---
+        # 1. Rollover triggers scheduled run when streaks are needed
+        mock_config.get_auto_send_on_startup.return_value = True
+        mock_engine.is_authenticated.return_value = True
+        app._is_busy = False
+        app.trigger_scheduled_run = MagicMock()
+        mock_config.get_friend_targets.return_value = {
+            "u1": {"name": "Alice", "enabled": True, "last_sent": "2026-01-01T00:00:00"}
+        }
+        app._check_day_rollover()
+        app.trigger_scheduled_run.assert_called_once()
+        assert "[Midnight Rollover] New calendar day detected" in app.log_box.get("1.0", "end")
+
+        # 2. Rollover skips when all streaks already sent
+        app.trigger_scheduled_run.reset_mock()
+        mock_config.get_friend_targets.return_value = {
+            "u1": {"name": "Alice", "enabled": True, "last_sent": f"{today_str}T01:00:00"}
+        }
+        app._check_day_rollover()
+        app.trigger_scheduled_run.assert_not_called()
+        assert "[Midnight Rollover] All streaks already sent for today" in app.log_box.get("1.0", "end")
+
+        # 3. Rollover skips when auto_send_on_startup is disabled
+        app.trigger_scheduled_run.reset_mock()
+        mock_config.get_auto_send_on_startup.return_value = False
+        mock_config.get_friend_targets.return_value = {
+            "u1": {"name": "Alice", "enabled": True, "last_sent": "2026-01-01T00:00:00"}
+        }
+        app._check_day_rollover()
+        app.trigger_scheduled_run.assert_not_called()
+
+        # 4. Rollover defers when busy
+        mock_config.get_auto_send_on_startup.return_value = True
+        app._is_busy = True
+        app.trigger_scheduled_run.reset_mock()
+        app.after = MagicMock()
+        app._check_day_rollover()
+        app.trigger_scheduled_run.assert_not_called()
+        app.after.assert_called_with(5000, app._check_day_rollover)
+        app._is_busy = False
+
+        # 5. _refresh_countdown detects date change and invokes _check_day_rollover
+        app._check_day_rollover = MagicMock()
+        app._last_checked_day = "2000-01-01"
+        app._refresh_countdown()
+        assert app._last_checked_day == today_str
+        app._check_day_rollover.assert_called_once()
+
     finally:
         app.withdraw()
         app.destroy()

@@ -31,6 +31,7 @@ class MonochromeApp(ctk.CTk):
         self._filter_text = ""
         self._is_busy = False
         self._pending_sleep_id = None
+        self._last_checked_day = datetime.now().strftime("%Y-%m-%d")
         self._action_queue = queue.Queue()
         self._poll_ui_queue()
         self._build_header()
@@ -386,6 +387,12 @@ class MonochromeApp(ctk.CTk):
                 self._sync_ticker = 0
                 self._update_status_indicator()
 
+            # Detect midnight / sleep-wake day rollover
+            today_str = datetime.now().strftime("%Y-%m-%d")
+            if getattr(self, "_last_checked_day", None) != today_str:
+                self._last_checked_day = today_str
+                self._check_day_rollover()
+
             self.after(1000, self._refresh_countdown)
         except Exception:
             pass
@@ -401,6 +408,24 @@ class MonochromeApp(ctk.CTk):
             if not last.startswith(today):
                 return True
         return False
+
+    def _check_day_rollover(self):
+        try:
+            if not self.config.get_auto_send_on_startup():
+                return
+            if not self.engine.is_authenticated():
+                return
+            if self._is_busy:
+                self.after(5000, self._check_day_rollover)
+                return
+            if self._needs_streak_today():
+                today_str = datetime.now().strftime("%Y-%m-%d")
+                self.log(f"[Midnight Rollover] New calendar day detected ({today_str}). Auto-dispatching first streak of the day...")
+                self.trigger_scheduled_run()
+            else:
+                self.log("[Midnight Rollover] All streaks already sent for today. Zero duplicates needed.")
+        except Exception as e:
+            self.log(f"[Midnight Rollover] Notice: {e}")
 
     def _check_startup_catchup(self):
         try:
