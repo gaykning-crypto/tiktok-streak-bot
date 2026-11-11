@@ -48,6 +48,10 @@ def test_schedule_and_timezone_settings(tmp_path, monkeypatch):
     cfg.set_schedule_time("21:30")
     assert cfg.get_schedule_time() == "21:30"
 
+    assert cfg.get_rollover_time() == "00:00"
+    cfg.set_rollover_time("00:15")
+    assert cfg.get_rollover_time() == "00:15"
+
     assert cfg.get_timezone() == "local"
     cfg.set_timezone("UTC")
     assert cfg.get_timezone() == "UTC"

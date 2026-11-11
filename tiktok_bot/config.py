@@ -13,6 +13,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "schedule": {
         "enabled": True,
         "time": "23:00",
+        "rollover_time": "00:00",
         "timezone": "local",
         "send_before_midnight_default": True,
         "auto_send_on_startup": True
@@ -95,6 +96,15 @@ class ConfigManager:
 
     def set_schedule_time(self, time_str: str) -> None:
         self._data.setdefault("schedule", {})["time"] = time_str
+        self.save()
+
+    def get_rollover_time(self) -> str:
+        """Return the customizable first-of-day reset time in HH:MM (default 00:00)."""
+        return self._data.get("schedule", {}).get("rollover_time", "00:00")
+
+    def set_rollover_time(self, time_str: str) -> None:
+        """Persist the customizable first-of-day reset time in HH:MM."""
+        self._data.setdefault("schedule", {})["rollover_time"] = time_str
         self.save()
 
     def get_timezone(self) -> str:

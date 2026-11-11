@@ -1,6 +1,7 @@
 """Monochrome Utilitarian UI Console for TikTok Streak Automator."""
 import queue
 import threading
+import time
 from datetime import datetime
 from typing import Optional
 import customtkinter as ctk
@@ -16,7 +17,23 @@ from tiktok_bot.startup import is_windows_startup_enabled, set_windows_startup
 
 ctk.set_appearance_mode("dark")
 
+DOT_GREEN_REST = "#16A34A"
+DOT_GREEN_MID = "#4ADE80"
+DOT_GREEN_PULSE = "#86EFAC"
+
+DOT_RED_REST = "#DC2626"
+DOT_RED_MID = "#F87171"
+DOT_RED_PULSE = "#FCA5A5"
+
+MAX_ROLLOVER_RETRIES = 5
+ROLLOVER_RETRY_DELAY_MS = 60000
+WAKE_JUMP_THRESHOLD_SECS = 15.0
+WAKE_NETWORK_SETTLE_MS = 5000
+
+
 class MonochromeApp(ctk.CTk):
+    """Main utilitarian desktop console for configuring and monitoring TikTok streaks."""
+
     def __init__(self, config_manager: ConfigManager, engine: TikTokEngine, scheduler: SchedulerEngine):
         super().__init__()
         self.config = config_manager
@@ -31,16 +48,56 @@ class MonochromeApp(ctk.CTk):
         self._filter_text = ""
         self._is_busy = False
         self._pending_sleep_id = None
-        self._last_checked_day = datetime.now().strftime("%Y-%m-%d")
+        self._pending_rollover_retry_id = None
+        self._pending_dot_pulse_id = None
+        self._rollover_done_day = datetime.now().strftime("%Y-%m-%d")
+        self._rollover_retry_count = 0
+        self._last_tick_ts = time.time()
         self._action_queue = queue.Queue()
+
         self._poll_ui_queue()
         self._build_header()
         self._build_tabs()
-        self._build_console()
 
         self._update_status_indicator()
+        self._update_today_summary()
         self._refresh_countdown()
         self.after(3000, self._check_startup_catchup)
+
+    def destroy(self):
+        """Cancel pending UI timers cleanly before tearing down window."""
+        for attr in ("_pending_sleep_id", "_pending_rollover_retry_id", "_pending_dot_pulse_id"):
+            timer_id = getattr(self, attr, None)
+            if timer_id is not None:
+                try:
+                    self.after_cancel(timer_id)
+                except Exception:
+                    pass
+                setattr(self, attr, None)
+        super().destroy()
+
+    @staticmethod
+    def _parse_hhmm(raw: str) -> Optional[str]:
+        """Validate 24-hour HH:MM input string and return zero-padded HH:MM or None."""
+        parts = raw.strip().split(":")
+        if len(parts) != 2 or not (parts[0].isdigit() and parts[1].isdigit()):
+            return None
+        hour, minute = int(parts[0]), int(parts[1])
+        if not (0 <= hour <= 23 and 0 <= minute <= 59):
+            return None
+        return f"{hour:02d}:{minute:02d}"
+
+    def _get_time_setting_safe(self, getter_name: str, default: str) -> str:
+        getter = getattr(self.config, getter_name, None)
+        raw = getter() if callable(getter) else default
+        parsed = self._parse_hhmm(raw) if isinstance(raw, str) else None
+        return parsed or default
+
+    def _get_schedule_time_safe(self) -> str:
+        return self._get_time_setting_safe("get_schedule_time", "23:00")
+
+    def _get_rollover_time_safe(self) -> str:
+        return self._get_time_setting_safe("get_rollover_time", "00:00")
 
     def _build_header(self):
         header_frame = ctk.CTkFrame(self, fg_color=PANEL_BG, corner_radius=0, border_width=1, border_color=BORDER_COLOR)
@@ -49,54 +106,147 @@ class MonochromeApp(ctk.CTk):
         title = ctk.CTkLabel(header_frame, text="TIKTOK STREAK AUTOMATOR", font=FONT_TITLE, text_color=TEXT_WHITE)
         title.pack(side="left", padx=15, pady=10)
 
-        self.status_badge = ctk.CTkLabel(header_frame, text="[CHECKING...]", font=FONT_MONO, text_color=TEXT_MUTED)
-        self.status_badge.pack(side="left", padx=10)
+        status_pill = ctk.CTkFrame(header_frame, fg_color=BG_DARK, corner_radius=3, border_width=1, border_color=BORDER_COLOR)
+        status_pill.pack(side="left", padx=6, pady=8)
+
+        self.status_dot = ctk.CTkLabel(status_pill, text="●", font=("Segoe UI", 14, "bold"), text_color=TEXT_MUTED)
+        self.status_dot.pack(side="left", padx=(8, 4), pady=2)
+
+        self.status_badge = ctk.CTkLabel(status_pill, text="[CHECKING...]", font=FONT_MONO, text_color=TEXT_MUTED)
+        self.status_badge.pack(side="left", padx=(0, 8), pady=2)
 
         self.countdown_label = ctk.CTkLabel(header_frame, text="Next: --:--:--", font=FONT_MONO, text_color=TEXT_WHITE)
         self.countdown_label.pack(side="right", padx=15)
 
-        run_btn = ctk.CTkButton(
-            header_frame, text="⚡ RUN NOW (FORCE)", font=FONT_HEADING, fg_color=BUTTON_WHITE, text_color=BG_DARK,
-            hover_color=BUTTON_WHITE_HOVER, corner_radius=2, height=30, width=130, command=self._trigger_run_now
+        self.run_btn = ctk.CTkButton(
+            header_frame, text="RUN NOW", font=FONT_HEADING, fg_color=BUTTON_WHITE, text_color=BG_DARK,
+            hover_color=BUTTON_WHITE_HOVER, corner_radius=2, height=30, width=105, command=self._trigger_run_now
         )
-        run_btn.pack(side="right", padx=10)
+        self.run_btn.pack(side="right", padx=8)
 
         self.login_btn = ctk.CTkButton(
-            header_frame, text="CONNECT TIKTOK", font=FONT_HEADING, fg_color=ACTIVE_BG, text_color=TEXT_WHITE,
-            hover_color="#383838", border_width=1, border_color=BORDER_COLOR, corner_radius=2, height=30, command=self._trigger_login
+            header_frame, text="LOGIN", font=FONT_HEADING, fg_color=ACTIVE_BG, text_color=TEXT_WHITE,
+            hover_color="#383838", border_width=1, border_color=BORDER_COLOR, corner_radius=2, height=30, width=95,
+            command=self._trigger_login
         )
         self.login_btn.pack(side="right", padx=5)
 
     def _build_tabs(self):
         self.tabview = ctk.CTkTabview(self, fg_color=PANEL_BG, border_width=1, border_color=BORDER_COLOR)
-        self.tabview.pack(fill="both", expand=True, padx=10, pady=5)
+        self.tabview.pack(fill="both", expand=True, padx=10, pady=(5, 10))
 
-        self.tab_schedule = self.tabview.add("SCHEDULE & CONFIG")
+        self.tab_log = self.tabview.add("ACTIVITY LOG")
         self.tab_friends = self.tabview.add("FRIENDS / TARGETS")
+        self.tab_schedule = self.tabview.add("SCHEDULE & CONFIG")
         self.tab_messages = self.tabview.add("MESSAGE TEMPLATES")
 
-        self._build_schedule_tab()
+        self._build_log_tab()
         self._build_friends_tab()
+        self._build_schedule_tab()
         self._build_messages_tab()
+
+    def _build_log_tab(self):
+        """Primary screen opened by default: Today's streak delivery summary + full-height Activity Log."""
+        frame = self.tab_log
+
+        summary_frame = ctk.CTkFrame(frame, fg_color=BG_DARK, border_width=1, border_color=BORDER_COLOR, corner_radius=0)
+        summary_frame.pack(fill="x", padx=10, pady=(8, 6))
+
+        self.today_summary_label = ctk.CTkLabel(
+            summary_frame, text="TODAY: CHECKING...", font=FONT_HEADING, text_color=TEXT_WHITE
+        )
+        self.today_summary_label.pack(side="left", padx=12, pady=10)
+
+        self.today_times_label = ctk.CTkLabel(
+            summary_frame, text="Reset: 00:00  |  Daily: 23:00", font=FONT_MONO, text_color=TEXT_MUTED
+        )
+        self.today_times_label.pack(side="right", padx=12, pady=10)
+
+        console_frame = ctk.CTkFrame(frame, fg_color=BG_DARK, corner_radius=0, border_width=1, border_color=BORDER_COLOR)
+        console_frame.pack(fill="both", expand=True, padx=10, pady=(0, 10))
+
+        top = ctk.CTkFrame(console_frame, fg_color="transparent")
+        top.pack(fill="x", padx=10, pady=(8, 2))
+
+        ctk.CTkLabel(top, text="LIVE ACTIVITY LOG", font=FONT_MONO, text_color=TEXT_MUTED).pack(side="left")
+        clear_btn = ctk.CTkButton(
+            top, text="CLEAR", font=FONT_MONO, width=60, height=22, fg_color=PANEL_BG,
+            text_color=TEXT_MUTED, border_width=1, border_color=BORDER_COLOR, command=self._clear_log
+        )
+        clear_btn.pack(side="right")
+
+        self.log_box = ctk.CTkTextbox(
+            console_frame, font=FONT_MONO, fg_color=BG_DARK, border_width=0, text_color=TEXT_WHITE
+        )
+        self.log_box.pack(fill="both", expand=True, padx=8, pady=(0, 8))
+
+    def _update_today_summary(self):
+        """Refresh Today's streak delivery summary and configured schedule times in the Activity Log tab."""
+        try:
+            if not self.winfo_exists():
+                return
+            if hasattr(self, "today_times_label") and self.today_times_label.winfo_exists():
+                self.today_times_label.configure(
+                    text=f"Reset: {self._get_rollover_time_safe()}  |  Daily: {self._get_schedule_time_safe()}"
+                )
+
+            if not (hasattr(self, "today_summary_label") and self.today_summary_label.winfo_exists()):
+                return
+
+            targets = self.config.get_friend_targets()
+            enabled = [info for info in targets.values() if info.get("enabled", False)]
+            total = len(enabled)
+            if total == 0:
+                self.today_summary_label.configure(
+                    text="TODAY: NO FRIENDS SELECTED (GO TO FRIENDS / TARGETS)",
+                    text_color=TEXT_MUTED,
+                )
+                return
+
+            today_str = datetime.now().strftime("%Y-%m-%d")
+            sent = sum(1 for info in enabled if (info.get("last_sent") or "").startswith(today_str))
+            pending = total - sent
+            if pending == 0:
+                self.today_summary_label.configure(
+                    text=f"✓ TODAY: {sent}/{total} SENT  (0 PENDING)",
+                    text_color=DOT_GREEN_MID,
+                )
+            else:
+                self.today_summary_label.configure(
+                    text=f"• TODAY: {sent}/{total} SENT  ({pending} PENDING)",
+                    text_color=TEXT_WHITE,
+                )
+        except Exception:
+            pass
 
     def _build_schedule_tab(self):
         frame = self.tab_schedule
-        ctk.CTkLabel(frame, text="DAILY RUN TIME (24h format)", font=FONT_HEADING, text_color=TEXT_WHITE).pack(anchor="w", padx=15, pady=(15, 2))
-        
-        self.time_entry = ctk.CTkEntry(frame, font=FONT_MONO, width=140, fg_color=BG_DARK, border_color=BORDER_COLOR)
-        self.time_entry.insert(0, self.config.get_schedule_time())
-        self.time_entry.pack(anchor="w", padx=15, pady=(0, 10))
+
+        times_row = ctk.CTkFrame(frame, fg_color="transparent")
+        times_row.pack(fill="x", padx=15, pady=(12, 5))
+
+        col_rollover = ctk.CTkFrame(times_row, fg_color="transparent")
+        col_rollover.pack(side="left", padx=(0, 25))
+        ctk.CTkLabel(col_rollover, text="FIRST-OF-DAY RESET TIME (24h, default 00:00)", font=FONT_HEADING, text_color=TEXT_WHITE).pack(anchor="w", pady=(0, 3))
+        self.rollover_entry = ctk.CTkEntry(col_rollover, font=FONT_MONO, width=140, fg_color=BG_DARK, border_color=BORDER_COLOR)
+        self.rollover_entry.insert(0, self._get_rollover_time_safe())
+        self.rollover_entry.pack(anchor="w")
+
+        col_daily = ctk.CTkFrame(times_row, fg_color="transparent")
+        col_daily.pack(side="left")
+        ctk.CTkLabel(col_daily, text="DAILY BACKUP RUN TIME (24h, default 23:00)", font=FONT_HEADING, text_color=TEXT_WHITE).pack(anchor="w", pady=(0, 3))
+        self.time_entry = ctk.CTkEntry(col_daily, font=FONT_MONO, width=140, fg_color=BG_DARK, border_color=BORDER_COLOR)
+        self.time_entry.insert(0, self._get_schedule_time_safe() or "23:00")
+        self.time_entry.pack(anchor="w")
 
         save_btn = ctk.CTkButton(frame, text="SAVE SCHEDULE", font=FONT_MONO, fg_color=ACTIVE_BG, text_color=TEXT_WHITE, border_width=1, border_color=BORDER_COLOR, command=self._save_schedule)
-        save_btn.pack(anchor="w", padx=15, pady=5)
+        save_btn.pack(anchor="w", padx=15, pady=(8, 5))
 
-        # Launch & Boot Controls Frame
         switches_frame = ctk.CTkFrame(frame, fg_color=BG_DARK, border_width=1, border_color=BORDER_COLOR)
-        switches_frame.pack(fill="x", padx=15, pady=(10, 5))
+        switches_frame.pack(fill="x", padx=15, pady=(8, 5))
 
         ctk.CTkLabel(switches_frame, text="[LAUNCH & BOOT TOGGLES]", font=FONT_HEADING, text_color=TEXT_WHITE).pack(anchor="w", padx=12, pady=(10, 4))
 
-        # Switch 1: Windows Boot Auto-Launch
         is_boot_enabled = is_windows_startup_enabled() or self.config.get_run_on_startup()
         self.boot_launch_var = ctk.BooleanVar(value=bool(is_boot_enabled))
         self.boot_switch = ctk.CTkSwitch(
@@ -113,12 +263,11 @@ class MonochromeApp(ctk.CTk):
         )
         self.boot_switch.pack(anchor="w", padx=12, pady=6)
 
-        # Switch 2: Auto-Send on Launch (First of the Day)
         auto_send_val = bool(self.config.get_auto_send_on_startup())
         self.startup_send_var = ctk.BooleanVar(value=auto_send_val)
         self.send_switch = ctk.CTkSwitch(
             switches_frame,
-            text="AUTO-SEND FIRST OF THE DAY ON LAUNCH",
+            text="AUTO-SEND FIRST OF THE DAY (ON LAUNCH & RESET TIME)",
             variable=self.startup_send_var,
             font=FONT_MONO,
             text_color=TEXT_WHITE,
@@ -130,7 +279,6 @@ class MonochromeApp(ctk.CTk):
         )
         self.send_switch.pack(anchor="w", padx=12, pady=6)
 
-        # Switch 3: Put PC to Sleep After Daily Dispatch
         auto_sleep_val = bool(self.config.get_sleep_after_dispatch())
         self.sleep_dispatch_var = ctk.BooleanVar(value=auto_sleep_val)
         self.sleep_switch = ctk.CTkSwitch(
@@ -160,15 +308,12 @@ class MonochromeApp(ctk.CTk):
         test_boot_btn.pack(anchor="w", padx=12, pady=(6, 12))
 
         info_box = ctk.CTkFrame(frame, fg_color=BG_DARK, border_width=1, border_color=BORDER_COLOR)
-        info_box.pack(fill="x", padx=15, pady=15)
-        
-        ctk.CTkLabel(info_box, text="[AUTO-CONFIG DEFAULTS]", font=FONT_HEADING, text_color=TEXT_WHITE).pack(anchor="w", padx=10, pady=(10, 4))
-        ctk.CTkLabel(info_box, text="• If unconfigured, the app automatically dispatches streaks at 23:00 (11:00 PM) before midnight.", font=FONT_MONO, text_color=TEXT_MUTED).pack(anchor="w", padx=10, pady=2)
-        ctk.CTkLabel(info_box, text="• If PC is off at midnight, Boot Auto-Send dispatches streaks once on first boot of the day.", font=FONT_MONO, text_color=TEXT_MUTED).pack(anchor="w", padx=10, pady=2)
-        ctk.CTkLabel(info_box, text="• Auto-Sleep: If enabled, puts notebook to sleep 30 seconds after daily streaks complete.", font=FONT_MONO, text_color=TEXT_MUTED).pack(anchor="w", padx=10, pady=2)
-        ctk.CTkLabel(info_box, text="• Strict date check prevents duplicate messages on PC reboot or app restart.", font=FONT_MONO, text_color=TEXT_MUTED).pack(anchor="w", padx=10, pady=2)
-        ctk.CTkLabel(info_box, text="• Scheduling runs strictly on local system clock with zero drift.", font=FONT_MONO, text_color=TEXT_MUTED).pack(anchor="w", padx=10, pady=2)
-        ctk.CTkLabel(info_box, text="• Fast direct message sending is enabled (zero artificial delay).", font=FONT_MONO, text_color=TEXT_MUTED).pack(anchor="w", padx=10, pady=(2, 10))
+        info_box.pack(fill="x", padx=15, pady=10)
+
+        ctk.CTkLabel(info_box, text="[AUTO-CONFIG DEFAULTS]", font=FONT_HEADING, text_color=TEXT_WHITE).pack(anchor="w", padx=10, pady=(8, 4))
+        ctk.CTkLabel(info_box, text="• First-of-Day Reset defaults to 00:00 (midnight) and retries automatically on wake/network delays.", font=FONT_MONO, text_color=TEXT_MUTED).pack(anchor="w", padx=10, pady=2)
+        ctk.CTkLabel(info_box, text="• Daily Backup Run defaults to 23:00 (11:00 PM) if any pending streaks remain.", font=FONT_MONO, text_color=TEXT_MUTED).pack(anchor="w", padx=10, pady=2)
+        ctk.CTkLabel(info_box, text="• Strict date check prevents duplicate messages across restarts, rollovers, or re-logins.", font=FONT_MONO, text_color=TEXT_MUTED).pack(anchor="w", padx=10, pady=(2, 8))
 
     def _build_friends_tab(self):
         frame = self.tab_friends
@@ -203,6 +348,10 @@ class MonochromeApp(ctk.CTk):
         self._filter_text = self.search_entry.get().strip().lower()
         self._populate_friends_list()
 
+    def _on_friend_toggled(self, uid: str, name: str, enabled: bool):
+        self.config.set_friend_target(uid, name, enabled)
+        self._update_today_summary()
+
     def _bulk_toggle_friends(self, enabled: bool):
         targets = self.config.get_friend_targets()
         for uid, info in targets.items():
@@ -224,6 +373,7 @@ class MonochromeApp(ctk.CTk):
         targets = self.config.get_friend_targets()
         if not targets:
             ctk.CTkLabel(self.friends_scroll, text="No friends loaded yet. Click 'FETCH FROM TIKTOK INBOX' or run streak.", font=FONT_MONO, text_color=TEXT_MUTED).pack(pady=20)
+            self._update_today_summary()
             return
 
         for uid, info in targets.items():
@@ -236,7 +386,7 @@ class MonochromeApp(ctk.CTk):
 
             var = ctk.BooleanVar(value=info.get("enabled", False))
             cb = ctk.CTkCheckBox(row, text=name, variable=var, font=FONT_MONO, text_color=TEXT_WHITE,
-                                command=lambda u=uid, n=name, v=var: self.config.set_friend_target(u, n, v.get()))
+                                command=lambda u=uid, n=name, v=var: self._on_friend_toggled(u, n, v.get()))
             cb.pack(side="left", padx=10, pady=5)
 
             last = info.get("last_sent")
@@ -250,12 +400,14 @@ class MonochromeApp(ctk.CTk):
             )
             test_btn.pack(side="right", padx=6)
 
+        self._update_today_summary()
+
     def _build_messages_tab(self):
         frame = self.tab_messages
         ctk.CTkLabel(frame, text="MESSAGE DISPATCH MODE", font=FONT_HEADING, text_color=TEXT_WHITE).pack(anchor="w", padx=15, pady=(15, 5))
 
         self.mode_var = ctk.StringVar(value=self.config.get_message_mode())
-        
+
         for mode, desc in [("default", "Default Classic (Always sends '🔥')"),
                            ("random", "Random Pool (Picks randomly from custom list)"),
                            ("sequential", "Sequential Order (Cycles in order each day)")]:
@@ -277,20 +429,6 @@ class MonochromeApp(ctk.CTk):
         test_msg_btn = ctk.CTkButton(btn_row, text="TEST SEND (1 FRIEND)", font=FONT_MONO, fg_color=ACTIVE_BG, text_color=TEXT_WHITE, border_width=1, border_color=BORDER_COLOR, command=self._trigger_test_first_friend)
         test_msg_btn.pack(side="left")
 
-    def _build_console(self):
-        console_frame = ctk.CTkFrame(self, fg_color=PANEL_BG, corner_radius=0, border_width=1, border_color=BORDER_COLOR)
-        console_frame.pack(fill="x", padx=10, pady=(5, 10))
-
-        top = ctk.CTkFrame(console_frame, fg_color="transparent")
-        top.pack(fill="x", padx=10, pady=(5, 0))
-
-        ctk.CTkLabel(top, text="ACTIVITY LOG", font=FONT_MONO, text_color=TEXT_MUTED).pack(side="left")
-        clear_btn = ctk.CTkButton(top, text="CLEAR", font=FONT_MONO, width=60, height=20, fg_color=BG_DARK, text_color=TEXT_MUTED, border_width=1, border_color=BORDER_COLOR, command=self._clear_log)
-        clear_btn.pack(side="right")
-
-        self.log_box = ctk.CTkTextbox(console_frame, font=FONT_MONO, height=120, fg_color=BG_DARK, border_width=1, border_color=BORDER_COLOR, text_color=TEXT_WHITE)
-        self.log_box.pack(fill="x", padx=10, pady=5)
-
     def post_to_main(self, action):
         """Thread-safe dispatch of UI actions to the main thread."""
         self._action_queue.put(action)
@@ -305,11 +443,12 @@ class MonochromeApp(ctk.CTk):
                     pass
         except Exception:
             pass
-        try:
-            if self.winfo_exists():
-                self.after(50, self._poll_ui_queue)
-        except Exception:
-            pass
+        finally:
+            try:
+                if self.winfo_exists():
+                    self.after(50, self._poll_ui_queue)
+            except Exception:
+                pass
 
     def log(self, message: str):
         if threading.current_thread() is threading.main_thread():
@@ -341,25 +480,64 @@ class MonochromeApp(ctk.CTk):
         except Exception:
             pass
 
-    def _update_status_indicator(self):
+    def _pulse_status_dot(self, pulse_color: str, mid_color: str, rest_color: str):
+        """Subtle 2-step brightness lift synced to periodic check without distracting blink."""
+        if not hasattr(self, "status_dot") or not self.status_dot.winfo_exists():
+            return
+        if self._pending_dot_pulse_id is not None:
+            try:
+                self.after_cancel(self._pending_dot_pulse_id)
+            except Exception:
+                pass
+            self._pending_dot_pulse_id = None
+
+        self.status_dot.configure(text_color=pulse_color)
+
+        def _to_rest():
+            self._pending_dot_pulse_id = None
+            try:
+                if hasattr(self, "status_dot") and self.status_dot.winfo_exists():
+                    self.status_dot.configure(text_color=rest_color)
+            except Exception:
+                pass
+
+        def _to_mid():
+            try:
+                if hasattr(self, "status_dot") and self.status_dot.winfo_exists():
+                    self.status_dot.configure(text_color=mid_color)
+                    self._pending_dot_pulse_id = self.after(180, _to_rest)
+            except Exception:
+                pass
+
+        self._pending_dot_pulse_id = self.after(180, _to_mid)
+
+    def _update_status_indicator(self, pulse: bool = False):
+        """Sync header dot color, badge text, and login/logout button label with auth state."""
         try:
             if not self.winfo_exists():
                 return
-            if getattr(self.engine, "is_session_expired", False):
-                self.status_badge.configure(text="[SESSION EXPIRED • RE-LOGIN]", text_color="#FF5555")
-                if hasattr(self, "login_btn") and self.login_btn.winfo_exists():
-                    self.login_btn.configure(text="RE-CONNECT TIKTOK", command=self._trigger_login)
-                return
 
-            auth = self.engine.is_authenticated()
-            if auth:
-                self.status_badge.configure(text="[CONNECTED ● ACTIVE]", text_color="#FFFFFF")
-                if hasattr(self, "login_btn") and self.login_btn.winfo_exists():
-                    self.login_btn.configure(text="UNPAIR / LOGOUT", command=self._trigger_disconnect)
+            if getattr(self.engine, "is_session_expired", False):
+                badge_text, badge_color = "[SESSION EXPIRED]", "#FF5555"
+                btn_text, btn_cmd = "RE-LOGIN", self._trigger_login
+                rest_c, mid_c, pulse_c = DOT_RED_REST, DOT_RED_MID, DOT_RED_PULSE
+            elif self.engine.is_authenticated():
+                badge_text, badge_color = "[CONNECTED]", TEXT_WHITE
+                btn_text, btn_cmd = "LOGOUT", self._trigger_disconnect
+                rest_c, mid_c, pulse_c = DOT_GREEN_REST, DOT_GREEN_MID, DOT_GREEN_PULSE
             else:
-                self.status_badge.configure(text="[DISCONNECTED]", text_color="#888888")
-                if hasattr(self, "login_btn") and self.login_btn.winfo_exists():
-                    self.login_btn.configure(text="CONNECT TIKTOK", command=self._trigger_login)
+                badge_text, badge_color = "[DISCONNECTED]", TEXT_MUTED
+                btn_text, btn_cmd = "LOGIN", self._trigger_login
+                rest_c, mid_c, pulse_c = DOT_RED_REST, DOT_RED_MID, DOT_RED_PULSE
+
+            self.status_badge.configure(text=badge_text, text_color=badge_color)
+            if hasattr(self, "login_btn") and self.login_btn.winfo_exists():
+                self.login_btn.configure(text=btn_text, command=btn_cmd)
+
+            if pulse:
+                self._pulse_status_dot(pulse_c, mid_c, rest_c)
+            elif hasattr(self, "status_dot") and self.status_dot.winfo_exists():
+                self.status_dot.configure(text_color=rest_c)
         except Exception:
             pass
 
@@ -369,33 +547,54 @@ class MonochromeApp(ctk.CTk):
             return
         self.engine.disconnect()
         self._update_status_indicator()
-        self.log("Account unpaired and disconnected. You can now connect a new account.")
+        self.log("Account logged out and disconnected. You can log in again anytime.")
+
+    def _evaluate_day_rollover(self, wake_jumped: bool = False):
+        """Evaluate whether configured rollover_time has passed on a new calendar day."""
+        now = datetime.now()
+        today_str = now.strftime("%Y-%m-%d")
+        now_hhmm = now.strftime("%H:%M")
+        rollover_time = self._get_rollover_time_safe()
+
+        if getattr(self, "_rollover_done_day", None) != today_str and now_hhmm >= rollover_time:
+            self._rollover_done_day = today_str
+            self._rollover_retry_count = 0
+            if wake_jumped:
+                self.log("[Wake Detected] Resumed past reset time. Waiting 5s for network before catchup...")
+                self.after(WAKE_NETWORK_SETTLE_MS, self._check_day_rollover)
+            else:
+                self._check_day_rollover()
 
     def _refresh_countdown(self):
         try:
             if not self.winfo_exists():
                 return
+
+            now_ts = time.time()
+            elapsed = now_ts - getattr(self, "_last_tick_ts", now_ts)
+            self._last_tick_ts = now_ts
+
             secs = int(self.scheduler.get_seconds_until_next_run())
             hours = secs // 3600
             mins = (secs % 3600) // 60
             s = secs % 60
             self.countdown_label.configure(text=f"Next: {hours:02d}:{mins:02d}:{s:02d}")
 
-            # Periodically sync auth status badge (every 3 seconds)
+            # Periodically sync auth status badge (every 3 seconds) with subtle dot pulse
             self._sync_ticker = getattr(self, "_sync_ticker", 0) + 1
             if self._sync_ticker >= 3:
                 self._sync_ticker = 0
-                self._update_status_indicator()
+                self._update_status_indicator(pulse=True)
 
-            # Detect midnight / sleep-wake day rollover
-            today_str = datetime.now().strftime("%Y-%m-%d")
-            if getattr(self, "_last_checked_day", None) != today_str:
-                self._last_checked_day = today_str
-                self._check_day_rollover()
-
-            self.after(1000, self._refresh_countdown)
+            self._evaluate_day_rollover(wake_jumped=(elapsed > WAKE_JUMP_THRESHOLD_SECS))
         except Exception:
             pass
+        finally:
+            try:
+                if self.winfo_exists():
+                    self.after(1000, self._refresh_countdown)
+            except Exception:
+                pass
 
     def _needs_streak_today(self) -> bool:
         targets = self.config.get_friend_targets()
@@ -409,40 +608,50 @@ class MonochromeApp(ctk.CTk):
                 return True
         return False
 
-    def _check_day_rollover(self):
+    def _run_first_of_day_check(self, source_label: str, retry_fn):
+        """Shared guard logic for startup catchup and midnight rollover dispatch."""
         try:
             if not self.config.get_auto_send_on_startup():
                 return
             if not self.engine.is_authenticated():
                 return
             if self._is_busy:
-                self.after(5000, self._check_day_rollover)
+                self.after(5000, retry_fn)
                 return
             if self._needs_streak_today():
                 today_str = datetime.now().strftime("%Y-%m-%d")
-                self.log(f"[Midnight Rollover] New calendar day detected ({today_str}). Auto-dispatching first streak of the day...")
+                prefix = f"New calendar day detected ({today_str}). Auto-dispatching first streak of the day..." if source_label == "Midnight Rollover" else "Streaks have not been sent yet today. Auto-dispatching now..."
+                self.log(f"[{source_label}] {prefix}")
                 self.trigger_scheduled_run()
             else:
-                self.log("[Midnight Rollover] All streaks already sent for today. Zero duplicates needed.")
+                self.log(f"[{source_label}] All streaks already sent for today. Zero duplicates needed.")
         except Exception as e:
-            self.log(f"[Midnight Rollover] Notice: {e}")
+            self.log(f"[{source_label}] Notice: {e}")
+
+    def _check_day_rollover(self):
+        self._run_first_of_day_check("Midnight Rollover", self._check_day_rollover)
 
     def _check_startup_catchup(self):
-        try:
-            if not self.config.get_auto_send_on_startup():
-                return
-            if not self.engine.is_authenticated():
-                return
-            if self._is_busy:
-                self.after(5000, self._check_startup_catchup)
-                return
-            if self._needs_streak_today():
-                self.log("[Startup] Streaks have not been sent yet today. Auto-dispatching now...")
-                self.trigger_scheduled_run()
-            else:
-                self.log("[Startup] All streaks already sent today. Zero duplicates needed.")
-        except Exception as e:
-            self.log(f"[Startup] Catchup notice: {e}")
+        self._run_first_of_day_check("Startup", self._check_startup_catchup)
+
+    def _schedule_pending_retry(self):
+        if self._pending_rollover_retry_id is not None:
+            try:
+                self.after_cancel(self._pending_rollover_retry_id)
+            except Exception:
+                pass
+        self._pending_rollover_retry_id = self.after(ROLLOVER_RETRY_DELAY_MS, self._retry_pending_dispatch)
+
+    def _retry_pending_dispatch(self):
+        self._pending_rollover_retry_id = None
+        if not self.config.get_auto_send_on_startup() or not self.engine.is_authenticated():
+            return
+        if self._is_busy:
+            self.after(5000, self._retry_pending_dispatch)
+            return
+        if self._needs_streak_today():
+            self.log("[Auto-Retry] Re-attempting pending streak dispatch...")
+            self.trigger_scheduled_run()
 
     def _toggle_boot_launch(self):
         enabled = self.boot_launch_var.get()
@@ -460,10 +669,10 @@ class MonochromeApp(ctk.CTk):
         enabled = self.startup_send_var.get()
         self.config.set_auto_send_on_startup(enabled)
         if enabled:
-            self.log("[Startup] Auto-send on launch enabled (sends once daily if pending).")
+            self.log("[Startup] Auto-send first of the day enabled (runs on launch & reset time).")
             self._check_startup_catchup()
         else:
-            self.log("[Startup] Auto-send on launch disabled (only scheduled or manual run will send).")
+            self.log("[Startup] Auto-send first of the day disabled (only scheduled or manual run will send).")
 
     def _toggle_sleep_after_dispatch(self):
         enabled = self.sleep_dispatch_var.get()
@@ -492,14 +701,24 @@ class MonochromeApp(ctk.CTk):
         self._pending_sleep_id = self.after(30000, _do_sleep)
 
     def _save_schedule(self):
-        t = self.time_entry.get().strip()
-        parts = t.split(":")
-        if len(parts) != 2 or not (parts[0].isdigit() and parts[1].isdigit()) or not (0 <= int(parts[0]) <= 23 and 0 <= int(parts[1]) <= 59):
-            self.log("Invalid time format. Please use 24h format (e.g. 23:00 or 08:30).")
+        daily_fmt = self._parse_hhmm(self.time_entry.get())
+        rollover_fmt = self._parse_hhmm(self.rollover_entry.get()) if hasattr(self, "rollover_entry") else self._get_rollover_time_safe()
+
+        if daily_fmt is None or rollover_fmt is None:
+            self.log("Invalid time format. Please use 24h format (e.g. 00:00, 08:30, or 23:00).")
             return
-        formatted = f"{int(parts[0]):02d}:{int(parts[1]):02d}"
-        self.config.set_schedule_time(formatted)
-        self.log(f"Schedule updated to {formatted}")
+
+        old_rollover = self._get_rollover_time_safe()
+        self.config.set_schedule_time(daily_fmt)
+        if hasattr(self.config, "set_rollover_time"):
+            self.config.set_rollover_time(rollover_fmt)
+
+        if rollover_fmt != old_rollover and datetime.now().strftime("%H:%M") < rollover_fmt:
+            self._rollover_done_day = None
+            self._rollover_retry_count = 0
+
+        self._update_today_summary()
+        self.log(f"Schedule saved — First-of-day reset: {rollover_fmt}, Backup daily run: {daily_fmt}")
 
     def _save_pool(self):
         text = self.pool_box.get("1.0", "end").strip()
@@ -561,6 +780,7 @@ class MonochromeApp(ctk.CTk):
         threading.Thread(target=self._run_scheduled_streaks, daemon=True).start()
 
     def _run_scheduled_streaks(self):
+        retry_scheduled = False
         try:
             self.log("Starting scheduled streak dispatch...")
             self.engine.dispatch_streaks_to_targets(force=False, log_callback=self.log)
@@ -571,7 +791,27 @@ class MonochromeApp(ctk.CTk):
         finally:
             self._is_busy = False
             self.post_to_main(self._update_status_indicator)
-            self.post_to_main(self._trigger_delayed_sleep)
+            self.post_to_main(self._update_today_summary)
+
+            should_retry = (
+                self.config.get_auto_send_on_startup()
+                and not getattr(self.engine, "is_session_expired", False)
+                and self._needs_streak_today()
+                and getattr(self, "_rollover_retry_count", 0) < MAX_ROLLOVER_RETRIES
+            )
+            if should_retry:
+                self._rollover_retry_count = getattr(self, "_rollover_retry_count", 0) + 1
+                self.log(
+                    f"[Auto-Retry] Pending streaks remain (likely network/wake delay). "
+                    f"Retrying in 60s ({self._rollover_retry_count}/{MAX_ROLLOVER_RETRIES})..."
+                )
+                self.post_to_main(self._schedule_pending_retry)
+                retry_scheduled = True
+            else:
+                self._rollover_retry_count = 0
+
+            if not retry_scheduled:
+                self.post_to_main(self._trigger_delayed_sleep)
 
     def _trigger_send_selected(self):
         if self._is_busy:
@@ -601,7 +841,7 @@ class MonochromeApp(ctk.CTk):
             self.trigger_scheduled_run()
         else:
             self.log("[First-of-Day Test] [OK] All selected friends already received their streak today (zero duplicate policy active).")
-            self.log("[First-of-Day Test] To force re-send to selected friends right now, click '⚡ RUN NOW (FORCE)' in the header.")
+            self.log("[First-of-Day Test] To force re-send to selected friends right now, click 'RUN NOW' in the header.")
 
     def _trigger_run_now(self):
         if self._is_busy:
@@ -622,13 +862,14 @@ class MonochromeApp(ctk.CTk):
         finally:
             self._is_busy = False
             self.post_to_main(self._update_status_indicator)
+            self.post_to_main(self._update_today_summary)
 
     def _trigger_test_first_friend(self):
         if self._is_busy:
             self.log("An operation is already in progress. Please wait.")
             return
         targets = self.config.get_friend_targets()
-        enabled = [(uid, info.get("name", uid)) for uid, info in targets.items() if info.get("enabled", True)]
+        enabled = [(uid, info.get("name", uid)) for uid, info in targets.items() if info.get("enabled", False)]
         if not enabled:
             enabled = [(uid, info.get("name", uid)) for uid, info in targets.items()]
         if not enabled:
@@ -659,3 +900,4 @@ class MonochromeApp(ctk.CTk):
         finally:
             self._is_busy = False
             self.post_to_main(self._update_status_indicator)
+            self.post_to_main(self._update_today_summary)

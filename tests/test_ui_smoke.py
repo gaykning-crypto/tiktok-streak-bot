@@ -23,6 +23,7 @@ def test_monochrome_app_instantiation_and_features(tmp_path, monkeypatch):
 
     mock_config = MagicMock(spec=ConfigManager)
     mock_config.get_schedule_time.return_value = "23:00"
+    mock_config.get_rollover_time.return_value = "00:00"
     mock_config.get_auto_send_on_startup.return_value = True
     mock_config.get_message_mode.return_value = "default"
     mock_config.get_custom_pool.return_value = ["🔥", "Streak test"]
@@ -44,8 +45,20 @@ def test_monochrome_app_instantiation_and_features(tmp_path, monkeypatch):
         assert hasattr(app, "tabview")
         assert hasattr(app, "log_box")
 
-        # Test status indicator
+        # Default first tab must be ACTIVITY LOG with Today's summary bar
+        assert app.tabview.get() == "ACTIVITY LOG"
+        assert hasattr(app, "today_summary_label")
+        assert "TODAY:" in app.today_summary_label.cget("text")
+
+        # Clean header buttons
+        assert hasattr(app, "run_btn")
+        assert app.run_btn.cget("text") == "RUN NOW"
+        assert app.login_btn.cget("text") == "LOGOUT"
+
+        # Test status indicator + green/red status dot
+        assert hasattr(app, "status_dot")
         assert "CONNECTED" in app.status_badge.cget("text")
+        assert app.status_dot.cget("text_color") == "#16A34A"
 
         # Test log appending & persistent file logging
         app.log("Test log entry")
@@ -67,11 +80,14 @@ def test_monochrome_app_instantiation_and_features(tmp_path, monkeypatch):
         app._bulk_toggle_friends(True)
         assert mock_config.set_friend_target.called
 
-        # Test save schedule
+        # Test save schedule (saves both backup schedule_time and rollover_time)
         app.time_entry.delete(0, "end")
         app.time_entry.insert(0, "22:30")
+        app.rollover_entry.delete(0, "end")
+        app.rollover_entry.insert(0, "00:05")
         app._save_schedule()
         mock_config.set_schedule_time.assert_called_with("22:30")
+        mock_config.set_rollover_time.assert_called_with("00:05")
 
         # Test save pool
         app.pool_box.delete("1.0", "end")
@@ -83,17 +99,27 @@ def test_monochrome_app_instantiation_and_features(tmp_path, monkeypatch):
         mock_engine.is_authenticated.return_value = False
         app._update_status_indicator()
         assert "[DISCONNECTED]" in app.status_badge.cget("text")
+        assert app.login_btn.cget("text") == "LOGIN"
+        assert app.status_dot.cget("text_color") == "#DC2626"
 
         # Test session expired status
         mock_engine.is_session_expired = True
         app._update_status_indicator()
         assert "SESSION EXPIRED" in app.status_badge.cget("text")
+        assert app.login_btn.cget("text") == "RE-LOGIN"
+        assert app.status_dot.cget("text_color") == "#DC2626"
+
+        # Test pulse on sync check for red dot
+        app._update_status_indicator(pulse=True)
+        assert app.status_dot.cget("text_color") == "#FCA5A5"
         
-        # Test recovery from expired to active
+        # Test recovery from expired to active + green pulse
         mock_engine.is_session_expired = False
         mock_engine.is_authenticated.return_value = True
-        app._update_status_indicator()
+        app._update_status_indicator(pulse=True)
         assert "CONNECTED" in app.status_badge.cget("text")
+        assert app.login_btn.cget("text") == "LOGOUT"
+        assert app.status_dot.cget("text_color") == "#86EFAC"
 
         # Test periodic sync ticker in countdown
         app._sync_ticker = 2
@@ -180,14 +206,17 @@ def test_monochrome_app_instantiation_and_features(tmp_path, monkeypatch):
         assert "Zero duplicates needed" in app.log_box.get("1.0", "end")
 
         # Test startup catchup defers when busy
+        orig_after = app.after
         app._is_busy = True
         app.after = MagicMock()
         app._check_startup_catchup()
         app.after.assert_called_with(5000, app._check_startup_catchup)
+        app.after = orig_after
         app._is_busy = False
 
         # Test login completion triggers catchup
         mock_engine.open_interactive_login.return_value = True
+        orig_catchup = app._check_startup_catchup
         app._check_startup_catchup = MagicMock()
         app._run_login()
         app._poll_ui_queue()
@@ -199,6 +228,7 @@ def test_monochrome_app_instantiation_and_features(tmp_path, monkeypatch):
         app._check_startup_catchup.reset_mock()
         app._toggle_auto_send_startup()
         app._check_startup_catchup.assert_called_once()
+        app._check_startup_catchup = orig_catchup
 
         # Test trigger test startup send button
         app._trigger_test_startup_send()
@@ -220,8 +250,10 @@ def test_monochrome_app_instantiation_and_features(tmp_path, monkeypatch):
         # --- Test Midnight & Wake Day Rollover ---
         # 1. Rollover triggers scheduled run when streaks are needed
         mock_config.get_auto_send_on_startup.return_value = True
+        mock_config.get_rollover_time.return_value = "00:00"
         mock_engine.is_authenticated.return_value = True
         app._is_busy = False
+        orig_trigger = app.trigger_scheduled_run
         app.trigger_scheduled_run = MagicMock()
         mock_config.get_friend_targets.return_value = {
             "u1": {"name": "Alice", "enabled": True, "last_sent": "2026-01-01T00:00:00"}
@@ -256,14 +288,60 @@ def test_monochrome_app_instantiation_and_features(tmp_path, monkeypatch):
         app._check_day_rollover()
         app.trigger_scheduled_run.assert_not_called()
         app.after.assert_called_with(5000, app._check_day_rollover)
+        app.after = orig_after
         app._is_busy = False
+        app.trigger_scheduled_run = orig_trigger
 
-        # 5. _refresh_countdown detects date change and invokes _check_day_rollover
+        # 5. _refresh_countdown gates by rollover_time & detects date change
+        orig_rollover = app._check_day_rollover
         app._check_day_rollover = MagicMock()
-        app._last_checked_day = "2000-01-01"
+        app._rollover_done_day = "2000-01-01"
+        app._last_tick_ts = time.time()
+        mock_config.get_rollover_time.return_value = "23:59"
+        if datetime.now().strftime("%H:%M") < "23:59":
+            app._refresh_countdown()
+            app._check_day_rollover.assert_not_called()
+
+        mock_config.get_rollover_time.return_value = "00:00"
+        app._rollover_done_day = "2000-01-01"
+        app._last_tick_ts = time.time()
         app._refresh_countdown()
-        assert app._last_checked_day == today_str
+        assert app._rollover_done_day == today_str
         app._check_day_rollover.assert_called_once()
+
+        # 6. Sleep/wake jump (>15s gap) schedules delayed 5s rollover check
+        app._check_day_rollover.reset_mock()
+        app._rollover_done_day = "2000-01-01"
+        app._last_tick_ts = time.time() - 60.0
+        app.after = MagicMock()
+        app._refresh_countdown()
+        app.after.assert_any_call(5000, app._check_day_rollover)
+        app.after = orig_after
+
+        # 7. _refresh_countdown schedules next 1s tick via finally even if scheduler throws
+        mock_scheduler.get_seconds_until_next_run.side_effect = RuntimeError("clock glitch")
+        app.after = MagicMock()
+        app._refresh_countdown()
+        app.after.assert_any_call(1000, app._refresh_countdown)
+        mock_scheduler.get_seconds_until_next_run.side_effect = None
+        mock_scheduler.get_seconds_until_next_run.return_value = 7200
+        app.after = orig_after
+        app._check_day_rollover = orig_rollover
+
+        # 8. Pending streaks after scheduled run trigger 60s retry (and skip sleep until retried)
+        mock_config.get_auto_send_on_startup.return_value = True
+        mock_engine.is_session_expired = False
+        mock_config.get_friend_targets.return_value = {
+            "u1": {"name": "Alice", "enabled": True, "last_sent": "2026-01-01T00:00:00"}
+        }
+        mock_engine.dispatch_streaks_to_targets.return_value = {}
+        app._rollover_retry_count = 0
+        app.after = MagicMock()
+        app._run_scheduled_streaks()
+        app._poll_ui_queue()
+        assert app._rollover_retry_count == 1
+        app.after.assert_any_call(60000, app._retry_pending_dispatch)
+        app.after = orig_after
 
     finally:
         app.withdraw()
