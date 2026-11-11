@@ -559,6 +559,7 @@ def test_login_redirect_sets_session_expired_in_dispatch(tmp_path, monkeypatch):
         assert res == {}
         assert engine.is_session_expired is True
         assert any("session expired" in log.lower() for log in logs)
+        assert any("RE-LOGIN" in log for log in logs)
 
 
 def test_login_redirect_sets_session_expired_in_send_test(tmp_path, monkeypatch):
@@ -585,6 +586,7 @@ def test_login_redirect_sets_session_expired_in_send_test(tmp_path, monkeypatch)
         assert ok is False
         assert engine.is_session_expired is True
         assert any("session expired" in log.lower() for log in logs)
+        assert any("RE-LOGIN" in log for log in logs)
 
 
 def test_find_conversation_item_auto_scrolls(tmp_path, monkeypatch):

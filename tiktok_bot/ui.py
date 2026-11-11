@@ -42,7 +42,7 @@ class MonochromeApp(ctk.CTk):
 
         self.title("TIKTOK STREAK AUTOMATOR // UTILITY CONSOLE")
         self.geometry("860x680")
-        self.minsize(760, 580)
+        self.minsize(820, 580)
         self.configure(fg_color=BG_DARK)
 
         self._filter_text = ""
@@ -50,7 +50,8 @@ class MonochromeApp(ctk.CTk):
         self._pending_sleep_id = None
         self._pending_rollover_retry_id = None
         self._pending_dot_pulse_id = None
-        self._rollover_done_day = datetime.now().strftime("%Y-%m-%d")
+        now = datetime.now()
+        self._rollover_done_day = now.strftime("%Y-%m-%d") if now.strftime("%H:%M") >= self._get_rollover_time_safe() else None
         self._rollover_retry_count = 0
         self._last_tick_ts = time.time()
         self._action_queue = queue.Queue()
@@ -64,16 +65,20 @@ class MonochromeApp(ctk.CTk):
         self._refresh_countdown()
         self.after(3000, self._check_startup_catchup)
 
+    def _cancel_timer(self, attr_name: str) -> None:
+        """Safely cancel a tracked Tkinter `after` timer attribute if active."""
+        timer_id = getattr(self, attr_name, None)
+        if timer_id is not None:
+            try:
+                self.after_cancel(timer_id)
+            except Exception:
+                pass
+            setattr(self, attr_name, None)
+
     def destroy(self):
         """Cancel pending UI timers cleanly before tearing down window."""
         for attr in ("_pending_sleep_id", "_pending_rollover_retry_id", "_pending_dot_pulse_id"):
-            timer_id = getattr(self, attr, None)
-            if timer_id is not None:
-                try:
-                    self.after_cancel(timer_id)
-                except Exception:
-                    pass
-                setattr(self, attr, None)
+            self._cancel_timer(attr)
         super().destroy()
 
     @staticmethod
@@ -104,7 +109,7 @@ class MonochromeApp(ctk.CTk):
         header_frame.pack(fill="x", padx=10, pady=(10, 5))
 
         title = ctk.CTkLabel(header_frame, text="TIKTOK STREAK AUTOMATOR", font=FONT_TITLE, text_color=TEXT_WHITE)
-        title.pack(side="left", padx=15, pady=10)
+        title.pack(side="left", padx=12, pady=10)
 
         status_pill = ctk.CTkFrame(header_frame, fg_color=BG_DARK, corner_radius=3, border_width=1, border_color=BORDER_COLOR)
         status_pill.pack(side="left", padx=6, pady=8)
@@ -116,20 +121,20 @@ class MonochromeApp(ctk.CTk):
         self.status_badge.pack(side="left", padx=(0, 8), pady=2)
 
         self.countdown_label = ctk.CTkLabel(header_frame, text="Next: --:--:--", font=FONT_MONO, text_color=TEXT_WHITE)
-        self.countdown_label.pack(side="right", padx=15)
+        self.countdown_label.pack(side="right", padx=12)
 
         self.run_btn = ctk.CTkButton(
             header_frame, text="RUN NOW", font=FONT_HEADING, fg_color=BUTTON_WHITE, text_color=BG_DARK,
-            hover_color=BUTTON_WHITE_HOVER, corner_radius=2, height=30, width=105, command=self._trigger_run_now
+            hover_color=BUTTON_WHITE_HOVER, corner_radius=2, height=30, width=90, command=self._trigger_run_now
         )
-        self.run_btn.pack(side="right", padx=8)
+        self.run_btn.pack(side="right", padx=6)
 
         self.login_btn = ctk.CTkButton(
             header_frame, text="LOGIN", font=FONT_HEADING, fg_color=ACTIVE_BG, text_color=TEXT_WHITE,
-            hover_color="#383838", border_width=1, border_color=BORDER_COLOR, corner_radius=2, height=30, width=95,
+            hover_color="#383838", border_width=1, border_color=BORDER_COLOR, corner_radius=2, height=30, width=84,
             command=self._trigger_login
         )
-        self.login_btn.pack(side="right", padx=5)
+        self.login_btn.pack(side="right", padx=4)
 
     def _build_tabs(self):
         self.tabview = ctk.CTkTabview(self, fg_color=PANEL_BG, border_width=1, border_color=BORDER_COLOR)
@@ -484,12 +489,7 @@ class MonochromeApp(ctk.CTk):
         """Subtle 2-step brightness lift synced to periodic check without distracting blink."""
         if not hasattr(self, "status_dot") or not self.status_dot.winfo_exists():
             return
-        if self._pending_dot_pulse_id is not None:
-            try:
-                self.after_cancel(self._pending_dot_pulse_id)
-            except Exception:
-                pass
-            self._pending_dot_pulse_id = None
+        self._cancel_timer("_pending_dot_pulse_id")
 
         self.status_dot.configure(text_color=pulse_color)
 
@@ -516,6 +516,8 @@ class MonochromeApp(ctk.CTk):
         try:
             if not self.winfo_exists():
                 return
+
+            self._cancel_timer("_pending_dot_pulse_id")
 
             if getattr(self.engine, "is_session_expired", False):
                 badge_text, badge_color = "[SESSION EXPIRED]", "#FF5555"
@@ -545,6 +547,8 @@ class MonochromeApp(ctk.CTk):
         if self._is_busy:
             self.log("An operation is already in progress. Please wait.")
             return
+        self._cancel_timer("_pending_rollover_retry_id")
+        self._rollover_retry_count = 0
         self.engine.disconnect()
         self._update_status_indicator()
         self.log("Account logged out and disconnected. You can log in again anytime.")
@@ -635,11 +639,7 @@ class MonochromeApp(ctk.CTk):
         self._run_first_of_day_check("Startup", self._check_startup_catchup)
 
     def _schedule_pending_retry(self):
-        if self._pending_rollover_retry_id is not None:
-            try:
-                self.after_cancel(self._pending_rollover_retry_id)
-            except Exception:
-                pass
+        self._cancel_timer("_pending_rollover_retry_id")
         self._pending_rollover_retry_id = self.after(ROLLOVER_RETRY_DELAY_MS, self._retry_pending_dispatch)
 
     def _retry_pending_dispatch(self):
@@ -647,7 +647,7 @@ class MonochromeApp(ctk.CTk):
         if not self.config.get_auto_send_on_startup() or not self.engine.is_authenticated():
             return
         if self._is_busy:
-            self.after(5000, self._retry_pending_dispatch)
+            self._pending_rollover_retry_id = self.after(5000, self._retry_pending_dispatch)
             return
         if self._needs_streak_today():
             self.log("[Auto-Retry] Re-attempting pending streak dispatch...")
@@ -672,6 +672,8 @@ class MonochromeApp(ctk.CTk):
             self.log("[Startup] Auto-send first of the day enabled (runs on launch & reset time).")
             self._check_startup_catchup()
         else:
+            self._cancel_timer("_pending_rollover_retry_id")
+            self._rollover_retry_count = 0
             self.log("[Startup] Auto-send first of the day disabled (only scheduled or manual run will send).")
 
     def _toggle_sleep_after_dispatch(self):
@@ -687,11 +689,7 @@ class MonochromeApp(ctk.CTk):
             return
         from tiktok_bot.power import sleep_system
         self.log("[Power] Daily streak dispatch finished. Entering PC sleep in 30 seconds...")
-        if self._pending_sleep_id is not None:
-            try:
-                self.after_cancel(self._pending_sleep_id)
-            except Exception:
-                pass
+        self._cancel_timer("_pending_sleep_id")
 
         def _do_sleep():
             if self.config.get_sleep_after_dispatch():
@@ -756,12 +754,25 @@ class MonochromeApp(ctk.CTk):
         try:
             self.log("Fetching chat conversations from TikTok...")
             convs = self.engine.fetch_conversations()
+            if not convs:
+                if getattr(self.engine, "is_session_expired", False):
+                    self.log("✗ Fetch aborted: TikTok session expired. Click 'RE-LOGIN' to restore access.")
+                else:
+                    self.log("No conversations returned from inbox; existing friend selections preserved.")
+                return
+
             existing = self.config.get_friend_targets()
             new_targets = {}
             for c in convs:
                 prev_enabled = existing.get(c["id"], {}).get("enabled", False)
                 last_sent = existing.get(c["id"], {}).get("last_sent")
                 new_targets[c["id"]] = {"name": c["name"], "enabled": prev_enabled, "last_sent": last_sent}
+
+            # Preserve previously selected friends not visible in the current inbox slice
+            for uid, info in existing.items():
+                if uid not in new_targets and info.get("enabled", False):
+                    new_targets[uid] = info
+
             self.config.set_all_friend_targets(new_targets)
             self.post_to_main(self._populate_friends_list)
             self.log(f"Loaded {len(convs)} direct message friends.")

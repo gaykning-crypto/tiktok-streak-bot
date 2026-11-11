@@ -384,7 +384,7 @@ class TikTokEngine:
                     self.is_session_expired = True
                     if log_callback:
                         log_callback("✗ TikTok session expired. Redirected to login page.")
-                        log_callback("Please click 'CONNECT TIKTOK' in the top right to re-login.")
+                        log_callback("Please click 'RE-LOGIN' in the top right to re-login.")
                     return {}
                 else:
                     self.is_session_expired = False
@@ -472,7 +472,7 @@ class TikTokEngine:
                 if "login" in page.url.lower():
                     self.is_session_expired = True
                     if log_callback:
-                        log_callback("[TEST] ✗ Session expired. TikTok redirected to login. Please click 'CONNECT TIKTOK' to re-authenticate.")
+                        log_callback("[TEST] ✗ Session expired. TikTok redirected to login. Please click 'RE-LOGIN' to re-authenticate.")
                     return False
                 else:
                     self.is_session_expired = False

@@ -343,6 +343,71 @@ def test_monochrome_app_instantiation_and_features(tmp_path, monkeypatch):
         app.after.assert_any_call(60000, app._retry_pending_dispatch)
         app.after = orig_after
 
+        # 9. Empty inbox fetch preserves existing targets (no data wipe)
+        mock_config.set_all_friend_targets.reset_mock()
+        mock_engine.fetch_conversations.return_value = []
+        app._run_refresh_friends()
+        app._poll_ui_queue()
+        mock_config.set_all_friend_targets.assert_not_called()
+
+        # 10. Non-empty partial fetch merges and preserves previously enabled targets
+        mock_config.get_friend_targets.return_value = {
+            "u1": {"name": "Alice", "enabled": True, "last_sent": f"{today_str}T00:00:00"}
+        }
+        mock_engine.fetch_conversations.return_value = [{"id": "u2", "name": "Bob"}]
+        app._run_refresh_friends()
+        app._poll_ui_queue()
+        saved_targets = mock_config.set_all_friend_targets.call_args[0][0]
+        assert "u1" in saved_targets and saved_targets["u1"]["enabled"] is True
+        assert "u2" in saved_targets
+
+        # 11. Steady status update cancels any in-flight dot pulse timer
+        app._update_status_indicator(pulse=True)
+        assert app._pending_dot_pulse_id is not None
+        app._update_status_indicator(pulse=False)
+        assert app._pending_dot_pulse_id is None
+
+        # 12. Header minsize accommodates compact header controls safely
+        assert app._min_width >= 820
+
+        # 13. Busy retry stores timer ID and disconnect cancels active retry timer
+        mock_engine.is_authenticated.return_value = True
+        app._is_busy = True
+        app._pending_rollover_retry_id = None
+        app._retry_pending_dispatch()
+        assert app._pending_rollover_retry_id is not None
+        app._is_busy = False
+        app._trigger_disconnect()
+        assert app._pending_rollover_retry_id is None
+
+    finally:
+        app.withdraw()
+        app.destroy()
+
+
+def test_boot_before_rollover_time_leaves_done_day_unset(tmp_path, monkeypatch):
+    from datetime import datetime
+    if datetime.now().strftime("%H:%M") >= "23:59":
+        pytest.skip("Skipped at 23:59 local time")
+
+    monkeypatch.setattr("tiktok_bot.ui.get_log_path", lambda: tmp_path / "app.log")
+    mock_config = MagicMock(spec=ConfigManager)
+    mock_config.get_schedule_time.return_value = "23:00"
+    mock_config.get_rollover_time.return_value = "23:59"
+    mock_config.get_auto_send_on_startup.return_value = True
+    mock_config.get_message_mode.return_value = "default"
+    mock_config.get_custom_pool.return_value = ["🔥"]
+    mock_config.get_friend_targets.return_value = {}
+
+    mock_engine = MagicMock(spec=TikTokEngine)
+    mock_engine.is_authenticated.return_value = True
+    mock_scheduler = MagicMock(spec=SchedulerEngine)
+    mock_scheduler.get_seconds_until_next_run.return_value = 3600
+
+    from tiktok_bot.ui import MonochromeApp
+    app = MonochromeApp(mock_config, mock_engine, mock_scheduler)
+    try:
+        assert app._rollover_done_day is None
     finally:
         app.withdraw()
         app.destroy()
