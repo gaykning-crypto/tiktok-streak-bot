@@ -1,5 +1,7 @@
 """Monochrome Utilitarian UI Console for TikTok Streak Automator."""
+import os
 import queue
+import sys
 import threading
 import time
 from datetime import datetime
@@ -14,6 +16,8 @@ from tiktok_bot.config import ConfigManager
 from tiktok_bot.engine import TikTokEngine
 from tiktok_bot.scheduler import SchedulerEngine
 from tiktok_bot.startup import is_windows_startup_enabled, set_windows_startup
+from tiktok_bot.version import APP_VERSION
+from tiktok_bot.updater import UpdateInfo, check_for_update, download_and_apply_windows_update
 
 ctk.set_appearance_mode("dark")
 
@@ -47,9 +51,12 @@ class MonochromeApp(ctk.CTk):
 
         self._filter_text = ""
         self._is_busy = False
+        self._is_updating = False
+        self._available_update: Optional[UpdateInfo] = None
         self._pending_sleep_id = None
         self._pending_rollover_retry_id = None
         self._pending_dot_pulse_id = None
+        self._pending_update_check_id = None
         now = datetime.now()
         self._rollover_done_day = now.strftime("%Y-%m-%d") if now.strftime("%H:%M") >= self._get_rollover_time_safe() else None
         self._rollover_retry_count = 0
@@ -58,12 +65,14 @@ class MonochromeApp(ctk.CTk):
 
         self._poll_ui_queue()
         self._build_header()
+        self._build_update_banner()
         self._build_tabs()
 
         self._update_status_indicator()
         self._update_today_summary()
         self._refresh_countdown()
         self.after(3000, self._check_startup_catchup)
+        self._pending_update_check_id = self.after(2500, self._trigger_update_check_silent)
 
     def _cancel_timer(self, attr_name: str) -> None:
         """Safely cancel a tracked Tkinter `after` timer attribute if active."""
@@ -77,7 +86,7 @@ class MonochromeApp(ctk.CTk):
 
     def destroy(self):
         """Cancel pending UI timers cleanly before tearing down window."""
-        for attr in ("_pending_sleep_id", "_pending_rollover_retry_id", "_pending_dot_pulse_id"):
+        for attr in ("_pending_sleep_id", "_pending_rollover_retry_id", "_pending_dot_pulse_id", "_pending_update_check_id"):
             self._cancel_timer(attr)
         super().destroy()
 
@@ -135,6 +144,31 @@ class MonochromeApp(ctk.CTk):
             command=self._trigger_login
         )
         self.login_btn.pack(side="right", padx=4)
+
+    def _build_update_banner(self):
+        """Compact monochrome update banner shown below header only when a newer release exists."""
+        self.update_banner = ctk.CTkFrame(
+            self, fg_color="#132318", corner_radius=0, border_width=1, border_color=DOT_GREEN_REST
+        )
+        self.update_banner_label = ctk.CTkLabel(
+            self.update_banner, text="", font=FONT_MONO, text_color=TEXT_WHITE
+        )
+        self.update_banner_label.pack(side="left", padx=12, pady=6)
+
+        self.update_dismiss_btn = ctk.CTkButton(
+            self.update_banner, text="✕", font=FONT_MONO, width=28, height=24,
+            fg_color="transparent", text_color=TEXT_MUTED, hover_color=ACTIVE_BG,
+            command=self._dismiss_update_banner
+        )
+        self.update_dismiss_btn.pack(side="right", padx=(4, 8), pady=5)
+
+        self.update_apply_btn = ctk.CTkButton(
+            self.update_banner, text="UPDATE NOW", font=FONT_MONO, width=110, height=24,
+            fg_color=BUTTON_WHITE, text_color=BG_DARK, hover_color=BUTTON_WHITE_HOVER,
+            corner_radius=2, command=self._trigger_apply_update
+        )
+        self.update_apply_btn.pack(side="right", padx=4, pady=5)
+        self._update_banner_visible = False
 
     def _build_tabs(self):
         self.tabview = ctk.CTkTabview(self, fg_color=PANEL_BG, border_width=1, border_color=BORDER_COLOR)
@@ -319,6 +353,18 @@ class MonochromeApp(ctk.CTk):
         ctk.CTkLabel(info_box, text="• First-of-Day Reset defaults to 00:00 (midnight) and retries automatically on wake/network delays.", font=FONT_MONO, text_color=TEXT_MUTED).pack(anchor="w", padx=10, pady=2)
         ctk.CTkLabel(info_box, text="• Daily Backup Run defaults to 23:00 (11:00 PM) if any pending streaks remain.", font=FONT_MONO, text_color=TEXT_MUTED).pack(anchor="w", padx=10, pady=2)
         ctk.CTkLabel(info_box, text="• Strict date check prevents duplicate messages across restarts, rollovers, or re-logins.", font=FONT_MONO, text_color=TEXT_MUTED).pack(anchor="w", padx=10, pady=(2, 8))
+
+        version_row = ctk.CTkFrame(frame, fg_color=BG_DARK, border_width=1, border_color=BORDER_COLOR)
+        version_row.pack(fill="x", padx=15, pady=(0, 10))
+        ctk.CTkLabel(
+            version_row, text=f"VERSION: v{APP_VERSION}", font=FONT_MONO, text_color=TEXT_MUTED
+        ).pack(side="left", padx=12, pady=8)
+        self.check_update_btn = ctk.CTkButton(
+            version_row, text="CHECK UPDATES", font=FONT_MONO, width=130, height=26,
+            fg_color=ACTIVE_BG, text_color=TEXT_WHITE, border_width=1, border_color=BORDER_COLOR,
+            command=self._trigger_update_check_manual
+        )
+        self.check_update_btn.pack(side="right", padx=10, pady=6)
 
     def _build_friends_tab(self):
         frame = self.tab_friends
@@ -912,3 +958,88 @@ class MonochromeApp(ctk.CTk):
             self._is_busy = False
             self.post_to_main(self._update_status_indicator)
             self.post_to_main(self._update_today_summary)
+
+    def _trigger_update_check_silent(self):
+        self._pending_update_check_id = None
+        threading.Thread(target=self._run_update_check, args=(False,), daemon=True).start()
+
+    def _trigger_update_check_manual(self):
+        self.log(f"Checking GitHub Releases for updates (current v{APP_VERSION})...")
+        threading.Thread(target=self._run_update_check, args=(True,), daemon=True).start()
+
+    def _run_update_check(self, manual: bool = False):
+        info = check_for_update(current_version=APP_VERSION)
+        if info is not None:
+            self.post_to_main(lambda i=info: self._show_update_banner(i))
+            self.log(f"Update available: v{info.version} (current v{APP_VERSION}). Click 'UPDATE NOW' in the top banner.")
+        elif manual:
+            self.log(f"You are on the latest version (v{APP_VERSION}) or GitHub Releases is unreachable.")
+
+    def _show_update_banner(self, info: UpdateInfo):
+        try:
+            if not self.winfo_exists():
+                return
+            self._available_update = info
+            self.update_banner_label.configure(
+                text=f"UPDATE AVAILABLE: v{info.version}  (current v{APP_VERSION})"
+            )
+            self.update_apply_btn.configure(text="UPDATE NOW", state="normal")
+            if not self._update_banner_visible:
+                self.update_banner.pack(fill="x", padx=10, pady=(0, 5), before=self.tabview)
+                self._update_banner_visible = True
+        except Exception:
+            pass
+
+    def _dismiss_update_banner(self):
+        try:
+            if self._update_banner_visible:
+                self.update_banner.pack_forget()
+                self._update_banner_visible = False
+        except Exception:
+            pass
+
+    def _trigger_apply_update(self):
+        if self._is_updating or self._available_update is None:
+            return
+        self._is_updating = True
+        info = self._available_update
+        try:
+            self.update_apply_btn.configure(text="DOWNLOADING...", state="disabled")
+        except Exception:
+            pass
+        threading.Thread(target=self._run_apply_update, args=(info,), daemon=True).start()
+
+    def _run_apply_update(self, info: UpdateInfo):
+        try:
+            self.log(f"Downloading update v{info.version}...")
+
+            def on_progress(pct: int):
+                self.post_to_main(
+                    lambda p=pct: self.update_apply_btn.configure(text=f"DOWNLOADING {p}%")
+                    if self.winfo_exists() else None
+                )
+
+            status = download_and_apply_windows_update(info, progress_cb=on_progress)
+            if status == "opened_browser":
+                self.log(f"Opened release v{info.version} in browser (source install).")
+                self.post_to_main(lambda: self.update_apply_btn.configure(text="UPDATE NOW", state="normal"))
+            elif status == "restarting":
+                self.log(f"Update v{info.version} ready — restarting app to apply...")
+                self.post_to_main(self._finish_restart_for_update)
+        except Exception as e:
+            self.log(f"Update failed: {e}")
+            self.post_to_main(lambda: self.update_apply_btn.configure(text="RETRY UPDATE", state="normal"))
+        finally:
+            self._is_updating = False
+
+    def _finish_restart_for_update(self):
+        try:
+            self.scheduler.stop()
+        except Exception:
+            pass
+        try:
+            self.destroy()
+        except Exception:
+            pass
+        if getattr(sys, "frozen", False):
+            os._exit(0)
