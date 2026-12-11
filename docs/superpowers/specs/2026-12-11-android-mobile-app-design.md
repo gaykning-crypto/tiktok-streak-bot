@@ -116,8 +116,8 @@ jolly-volta/
   - Runs `gradle testDebugUnitTest assembleDebug` on `ubuntu-latest` (JDK 17) and uploads `TikTokStreakBot-android-debug.apk` as a downloadable workflow artifact.
 - **Versioned Releases (on git tag `v*`):**
   - `build-android` (`ubuntu-latest`): runs unit tests; signs `assembleRelease` APK when GitHub Secrets (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`) are present, otherwise falls back to `assembleDebug`; outputs `TikTokStreakBot-android.apk`.
-  - `build-windows` (`windows-latest`): installs `requirements.txt`, runs `python -m pytest tests/ -v`, builds `TikTokStreakBot.exe` via `build_exe.py`; outputs `TikTokStreakBot-windows.exe`.
-  - `publish-release`: creates a GitHub Release for the tag with both `TikTokStreakBot-android.apk` and `TikTokStreakBot-windows.exe` attached side by side.
+  - `build-windows` (`windows-latest`): installs `requirements.txt` + `pyinstaller`, runs `python -m pytest tests/ -v`, builds `dist/TikTokStreakBot/` via `build_exe.py`, and zips the `--onedir` bundle into `TikTokStreakBot-windows.zip`.
+  - `publish-release`: creates a GitHub Release for the tag with both `TikTokStreakBot-android.apk` and `TikTokStreakBot-windows.zip` attached side by side.
 
 ---
 
