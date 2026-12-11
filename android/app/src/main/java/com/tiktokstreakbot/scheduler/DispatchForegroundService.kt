@@ -1,0 +1,147 @@
+package com.tiktokstreakbot.scheduler
+
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.IBinder
+import android.os.PowerManager
+import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
+import com.tiktokstreakbot.TikTokStreakApp
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+
+class DispatchForegroundService : Service() {
+
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val stopLock = Any()
+    private var activeTasks = 0
+    private var latestStartId = 0
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val app = application as TikTokStreakApp
+        val action = intent?.action ?: ACTION_DISPATCH_SCHEDULED
+        val statusText = when (action) {
+            ACTION_REFRESH_INBOX -> "Syncing TikTok inbox..."
+            ACTION_SEND_TEST -> "Sending test streak..."
+            else -> "Sending TikTok streaks..."
+        }
+
+        val notif = app.notificationHelper.buildRunningNotification(statusText)
+        val fgType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+        } else {
+            0
+        }
+        ServiceCompat.startForeground(this, NotificationHelper.NOTIF_ID_RUNNING, notif, fgType)
+
+        synchronized(stopLock) {
+            activeTasks++
+            latestStartId = startId
+        }
+
+        serviceScope.launch {
+            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+            val wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "TikTokStreakBot:DispatchLock")
+            wakeLock.acquire(MAX_WAKELOCK_MS)
+            try {
+                when (action) {
+                    ACTION_DISPATCH_FORCE -> {
+                        app.coordinator.runDispatch(force = true, triggerSource = "manual")
+                    }
+                    ACTION_DISPATCH_SCHEDULED -> {
+                        app.coordinator.runDispatch(force = false, triggerSource = "scheduled")
+                    }
+                    ACTION_DISPATCH_ROLLOVER -> {
+                        app.coordinator.runDispatch(force = false, triggerSource = "rollover")
+                    }
+                    ACTION_DISPATCH_BOOT_CATCHUP -> {
+                        app.coordinator.runDispatch(force = false, triggerSource = "boot_catchup")
+                    }
+                    ACTION_DISPATCH_RETRY -> {
+                        val attempt = intent?.getIntExtra(EXTRA_RETRY_ATTEMPT, 1) ?: 1
+                        app.coordinator.runDispatch(force = false, triggerSource = "retry", retryAttempt = attempt)
+                    }
+                    ACTION_REFRESH_INBOX -> {
+                        app.coordinator.runRefreshInbox()
+                    }
+                    ACTION_SEND_TEST -> {
+                        val uid = intent?.getStringExtra(EXTRA_USER_ID).orEmpty()
+                        val name = intent?.getStringExtra(EXTRA_USER_NAME).orEmpty()
+                        val msg = intent?.getStringExtra(EXTRA_TEST_MESSAGE) ?: "🔥"
+                        if (uid.isNotBlank()) {
+                            app.coordinator.runSendTest(uid, name, msg)
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                app.logStore.append("✗ Background service error: ${e.message ?: e::class.java.simpleName}")
+            } finally {
+                if (wakeLock.isHeld) {
+                    runCatching { wakeLock.release() }
+                }
+                val stopId = synchronized(stopLock) {
+                    activeTasks--
+                    if (activeTasks <= 0) latestStartId else -1
+                }
+                if (stopId != -1) {
+                    stopSelf(stopId)
+                }
+            }
+        }
+        return START_NOT_STICKY
+    }
+
+    override fun onDestroy() {
+        serviceScope.cancel()
+        super.onDestroy()
+    }
+
+    companion object {
+        const val ACTION_DISPATCH_FORCE = "com.tiktokstreakbot.ACTION_DISPATCH_FORCE"
+        const val ACTION_DISPATCH_SCHEDULED = "com.tiktokstreakbot.ACTION_DISPATCH_SCHEDULED"
+        const val ACTION_DISPATCH_ROLLOVER = "com.tiktokstreakbot.ACTION_DISPATCH_ROLLOVER"
+        const val ACTION_DISPATCH_BOOT_CATCHUP = "com.tiktokstreakbot.ACTION_DISPATCH_BOOT_CATCHUP"
+        const val ACTION_DISPATCH_RETRY = "com.tiktokstreakbot.ACTION_DISPATCH_RETRY"
+        const val ACTION_REFRESH_INBOX = "com.tiktokstreakbot.ACTION_REFRESH_INBOX"
+        const val ACTION_SEND_TEST = "com.tiktokstreakbot.ACTION_SEND_TEST"
+
+        const val EXTRA_RETRY_ATTEMPT = "extra_retry_attempt"
+        const val EXTRA_USER_ID = "extra_user_id"
+        const val EXTRA_USER_NAME = "extra_user_name"
+        const val EXTRA_TEST_MESSAGE = "extra_test_message"
+
+        private const val MAX_WAKELOCK_MS = 3 * 60 * 1000L
+
+        fun startForceDispatch(context: Context) {
+            ContextCompat.startForegroundService(
+                context,
+                Intent(context, DispatchForegroundService::class.java).setAction(ACTION_DISPATCH_FORCE)
+            )
+        }
+
+        fun startRefreshInbox(context: Context) {
+            ContextCompat.startForegroundService(
+                context,
+                Intent(context, DispatchForegroundService::class.java).setAction(ACTION_REFRESH_INBOX)
+            )
+        }
+
+        fun startSendTest(context: Context, userId: String, name: String, message: String) {
+            val intent = Intent(context, DispatchForegroundService::class.java).apply {
+                action = ACTION_SEND_TEST
+                putExtra(EXTRA_USER_ID, userId)
+                putExtra(EXTRA_USER_NAME, name)
+                putExtra(EXTRA_TEST_MESSAGE, message)
+            }
+            ContextCompat.startForegroundService(context, intent)
+        }
+    }
+}

@@ -1,0 +1,107 @@
+package com.tiktokstreakbot.scheduler
+
+import android.app.AlarmManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import com.tiktokstreakbot.data.AppConfig
+import java.time.ZonedDateTime
+
+class StreakAlarmScheduler(private val context: Context) : AlarmSchedulerPort {
+
+    private val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+
+    override fun rescheduleAll(config: AppConfig) {
+        cancelPending(REQ_DAILY_SCHEDULE)
+        cancelPending(REQ_ROLLOVER)
+        if (!config.schedule.enabled) return
+
+        val now = ZonedDateTime.now()
+        val dailyAt = RolloverCalculator.nextTriggerMillis(config.schedule.time, now)
+        val rolloverAt = RolloverCalculator.nextTriggerMillis(config.schedule.rolloverTime, now)
+
+        scheduleExactOrFallback(
+            triggerAtMillis = dailyAt,
+            pendingIntent = buildAlarmIntent(REQ_DAILY_SCHEDULE, AlarmReceiver.TRIGGER_DAILY, 0)
+        )
+        scheduleExactOrFallback(
+            triggerAtMillis = rolloverAt,
+            pendingIntent = buildAlarmIntent(REQ_ROLLOVER, AlarmReceiver.TRIGGER_ROLLOVER, 0)
+        )
+    }
+
+    override fun scheduleRetry(attempt: Int, delayMillis: Long) {
+        val triggerAt = System.currentTimeMillis() + delayMillis
+        scheduleExactOrFallback(
+            triggerAtMillis = triggerAt,
+            pendingIntent = buildAlarmIntent(REQ_RETRY, AlarmReceiver.TRIGGER_RETRY, attempt)
+        )
+    }
+
+    override fun scheduleBootCatchup(delayMillis: Long) {
+        val triggerAt = System.currentTimeMillis() + delayMillis
+        scheduleExactOrFallback(
+            triggerAtMillis = triggerAt,
+            pendingIntent = buildAlarmIntent(REQ_BOOT_CATCHUP, AlarmReceiver.TRIGGER_BOOT_CATCHUP, 0)
+        )
+    }
+
+    override fun cancelRetry() {
+        cancelPending(REQ_RETRY)
+    }
+
+    private fun scheduleExactOrFallback(triggerAtMillis: Long, pendingIntent: PendingIntent) {
+        val canExact = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            alarmManager.canScheduleExactAlarms()
+        } else {
+            true
+        }
+        try {
+            if (canExact) {
+                alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pendingIntent)
+            } else {
+                alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pendingIntent)
+            }
+        } catch (_: SecurityException) {
+            alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pendingIntent)
+        }
+    }
+
+    private fun cancelPending(requestCode: Int) {
+        val intent = Intent(context, AlarmReceiver::class.java).apply {
+            action = AlarmReceiver.ACTION_ALARM_FIRED
+        }
+        val pi = PendingIntent.getBroadcast(
+            context,
+            requestCode,
+            intent,
+            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+        )
+        if (pi != null) {
+            alarmManager.cancel(pi)
+            pi.cancel()
+        }
+    }
+
+    private fun buildAlarmIntent(requestCode: Int, trigger: String, attempt: Int): PendingIntent {
+        val intent = Intent(context, AlarmReceiver::class.java).apply {
+            action = AlarmReceiver.ACTION_ALARM_FIRED
+            putExtra(AlarmReceiver.EXTRA_TRIGGER, trigger)
+            putExtra(AlarmReceiver.EXTRA_RETRY_ATTEMPT, attempt)
+        }
+        return PendingIntent.getBroadcast(
+            context,
+            requestCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
+    companion object {
+        const val REQ_DAILY_SCHEDULE = 1001
+        const val REQ_ROLLOVER = 1002
+        const val REQ_RETRY = 1003
+        const val REQ_BOOT_CATCHUP = 1004
+    }
+}
