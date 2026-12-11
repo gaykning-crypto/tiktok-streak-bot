@@ -16,6 +16,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -37,6 +38,10 @@ import com.tiktokstreakbot.data.MessageMode
 fun ScheduleTab(
     config: AppConfig,
     saveFeedback: String?,
+    appVersion: String,
+    updateStatusLabel: String?,
+    isCheckingUpdates: Boolean,
+    onCheckUpdates: () -> Unit,
     onSave: (Boolean, String, String, Boolean, MessageMode, String, String) -> Unit
 ) {
     var enabled by remember(config.schedule.enabled) { mutableStateOf(config.schedule.enabled) }
@@ -175,6 +180,45 @@ fun ScheduleTab(
             modifier = Modifier.fillMaxWidth()
         ) {
             Text("SAVE SETTINGS", fontWeight = FontWeight.Bold)
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(MonoColors.PanelBg, RoundedCornerShape(4.dp))
+                .border(1.dp, MonoColors.Border, RoundedCornerShape(4.dp))
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "VERSION v$appVersion",
+                    color = MonoColors.TextWhite,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace
+                )
+                if (!updateStatusLabel.isNullOrBlank()) {
+                    Text(
+                        text = updateStatusLabel,
+                        color = MonoColors.TextMuted,
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
+            }
+            OutlinedButton(
+                onClick = onCheckUpdates,
+                enabled = !isCheckingUpdates,
+                shape = RoundedCornerShape(4.dp)
+            ) {
+                Text(
+                    text = if (isCheckingUpdates) "CHECKING..." else "CHECK UPDATES",
+                    color = MonoColors.TextWhite,
+                    fontSize = 11.sp
+                )
+            }
         }
 
         Spacer(modifier = Modifier.height(16.dp))

@@ -100,6 +100,7 @@ private fun MainScreen(vm: MainViewModel) {
     val pulse by vm.statusPulse.collectAsState()
     val perms by vm.permissions.collectAsState()
     val saveFeedback by vm.saveFeedback.collectAsState()
+    val updateState by vm.updateState.collectAsState()
 
     var activeTab by remember { mutableIntStateOf(0) } // 0 = ACTIVITY LOG default
     var notifRequestedOnce by remember { mutableStateOf(false) }
@@ -210,6 +211,82 @@ private fun MainScreen(vm: MainViewModel) {
                         fontSize = 11.sp,
                         maxLines = 1
                     )
+                }
+            }
+        }
+
+        // Auto-hiding update banner (shown when a newer GitHub Release exists)
+        val bannerInfo = when (val st = updateState) {
+            is UpdateUiState.Available -> st.info
+            is UpdateUiState.Downloading -> st.info
+            is UpdateUiState.Error -> st.info
+            else -> null
+        }
+        if (bannerInfo != null) {
+            val downloadingPct = (updateState as? UpdateUiState.Downloading)?.percent
+            val errorMsg = (updateState as? UpdateUiState.Error)?.message
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(androidx.compose.ui.graphics.Color(0xFF132318))
+                    .border(1.dp, MonoColors.StatusGreen)
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 8.dp)
+                ) {
+                    Text(
+                        text = "UPDATE AVAILABLE: v${bannerInfo.version}",
+                        color = MonoColors.TextWhite,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = 1
+                    )
+                    if (!errorMsg.isNullOrBlank()) {
+                        Text(
+                            text = errorMsg,
+                            color = MonoColors.StatusRedPulse,
+                            fontSize = 10.sp,
+                            fontFamily = FontFamily.Monospace,
+                            maxLines = 1
+                        )
+                    }
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Button(
+                        onClick = { vm.downloadAndInstallUpdate(context) },
+                        enabled = downloadingPct == null,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MonoColors.ButtonWhite,
+                            contentColor = MonoColors.BgDark
+                        ),
+                        shape = RoundedCornerShape(4.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = if (downloadingPct != null) "DL $downloadingPct%" else "UPDATE",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
+                        )
+                    }
+                    if (downloadingPct == null) {
+                        OutlinedButton(
+                            onClick = { vm.dismissUpdateBanner() },
+                            shape = RoundedCornerShape(4.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                        ) {
+                            Text("X", color = MonoColors.TextMuted, fontSize = 11.sp, maxLines = 1)
+                        }
+                    }
                 }
             }
         }
@@ -341,6 +418,17 @@ private fun MainScreen(vm: MainViewModel) {
                 2 -> ScheduleTab(
                     config = config,
                     saveFeedback = saveFeedback,
+                    appVersion = vm.appVersion,
+                    updateStatusLabel = when (val st = updateState) {
+                        is UpdateUiState.Checking -> "Checking GitHub Releases..."
+                        is UpdateUiState.UpToDate -> "Up to date"
+                        is UpdateUiState.Available -> "Update v${st.info.version} ready"
+                        is UpdateUiState.Downloading -> "Downloading ${st.percent}%..."
+                        is UpdateUiState.Error -> st.message
+                        UpdateUiState.Idle -> null
+                    },
+                    isCheckingUpdates = updateState is UpdateUiState.Checking || updateState is UpdateUiState.Downloading,
+                    onCheckUpdates = { vm.checkForUpdates(manual = true) },
                     onSave = { en, daily, roll, boot, mode, defTxt, poolTxt ->
                         vm.saveScheduleAndMessages(en, daily, roll, boot, mode, defTxt, poolTxt)
                     }

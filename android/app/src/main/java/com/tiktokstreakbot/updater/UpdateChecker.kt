@@ -1,0 +1,196 @@
+package com.tiktokstreakbot.updater
+
+import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URI
+import java.net.URL
+
+data class AppUpdateInfo(
+    val version: String,
+    val tagName: String,
+    val downloadUrl: String,
+    val htmlUrl: String
+)
+
+object UpdateChecker {
+
+    const val GITHUB_REPO = "gaykning-crypto/tiktok-streak-bot"
+    const val RELEASES_API_URL = "https://api.github.com/repos/$GITHUB_REPO/releases/latest"
+    const val ANDROID_ASSET_NAME = "TikTokStreakBot-android.apk"
+    private const val MAX_REDIRECTS = 5
+
+    private val TRUSTED_ASSET_HOSTS = setOf(
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com"
+    )
+
+    fun parseVersion(raw: String?): List<Int>? {
+        if (raw.isNullOrBlank()) return null
+        val cleaned = raw.trim().removePrefix("v").removePrefix("V")
+        if (cleaned.isEmpty()) return null
+        val parts = cleaned.split(".")
+        val nums = ArrayList<Int>(parts.size)
+        for (part in parts) {
+            if (part.isEmpty() || !part.all { it.isDigit() }) return null
+            nums.add(part.toIntOrNull() ?: return null)
+        }
+        return nums
+    }
+
+    fun isNewerVersion(current: String?, latest: String?): Boolean {
+        val cur = parseVersion(current) ?: return false
+        val lat = parseVersion(latest) ?: return false
+        val maxLen = maxOf(cur.size, lat.size)
+        for (i in 0 until maxLen) {
+            val c = if (i < cur.size) cur[i] else 0
+            val l = if (i < lat.size) lat[i] else 0
+            if (l != c) return l > c
+        }
+        return false
+    }
+
+    fun isTrustedDownloadUrl(url: String?): Boolean {
+        if (url.isNullOrBlank()) return false
+        val uri = runCatching { URI(url.trim()) }.getOrNull() ?: return false
+        if (!"https".equals(uri.scheme, ignoreCase = true)) return false
+        val host = uri.host?.lowercase() ?: return false
+        if (host in TRUSTED_ASSET_HOSTS) return true
+        if (host == "github.com") {
+            val path = uri.path?.lowercase() ?: return false
+            return path.startsWith("/${GITHUB_REPO.lowercase()}/")
+        }
+        return false
+    }
+
+    fun parseLatestReleaseJson(jsonText: String, currentVersion: String): AppUpdateInfo? {
+        val root = runCatching { JSONObject(jsonText) }.getOrNull() ?: return null
+        if (root.optBoolean("draft", false) || root.optBoolean("prerelease", false)) {
+            return null
+        }
+
+        val tagName = root.safeString("tag_name").trim()
+        if (!isNewerVersion(currentVersion, tagName)) {
+            return null
+        }
+
+        val rawHtml = root.safeString("html_url").trim()
+        val htmlUrl = if (isTrustedDownloadUrl(rawHtml)) {
+            rawHtml
+        } else {
+            "https://github.com/$GITHUB_REPO/releases/latest"
+        }
+
+        val assets = root.optJSONArray("assets") ?: return null
+        var apkUrl: String? = null
+        for (i in 0 until assets.length()) {
+            val asset = assets.optJSONObject(i) ?: continue
+            val name = asset.safeString("name").trim()
+            val dl = asset.safeString("browser_download_url").trim()
+            if (name.equals(ANDROID_ASSET_NAME, ignoreCase = true) && isTrustedDownloadUrl(dl)) {
+                apkUrl = dl
+                break
+            }
+        }
+        val finalUrl = apkUrl ?: return null
+        val cleanVersion = tagName.removePrefix("v").removePrefix("V")
+        return AppUpdateInfo(
+            version = cleanVersion,
+            tagName = tagName,
+            downloadUrl = finalUrl,
+            htmlUrl = htmlUrl
+        )
+    }
+
+    fun checkForUpdate(currentVersion: String, timeoutMs: Int = 8_000): AppUpdateInfo? {
+        return runCatching {
+            val conn = (URL(RELEASES_API_URL).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = timeoutMs
+                readTimeout = timeoutMs
+                setRequestProperty("Accept", "application/vnd.github+json")
+                setRequestProperty("User-Agent", "TikTokStreakBot-Android/$currentVersion")
+            }
+            try {
+                if (conn.responseCode !in 200..299) return@runCatching null
+                val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                parseLatestReleaseJson(body, currentVersion)
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrNull()
+    }
+
+    fun downloadApk(
+        url: String,
+        destFile: File,
+        onProgress: (Int) -> Unit = {},
+        timeoutMs: Int = 30_000
+    ): File {
+        require(isTrustedDownloadUrl(url)) { "Untrusted APK download URL: $url" }
+        destFile.parentFile?.mkdirs()
+        val tmpFile = File(destFile.parentFile, "${destFile.name}.tmp")
+
+        var currentUrl = url
+        var redirects = 0
+        while (true) {
+            require(isTrustedDownloadUrl(currentUrl)) { "Blocked redirect to untrusted host: $currentUrl" }
+            val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                instanceFollowRedirects = false
+                connectTimeout = timeoutMs
+                readTimeout = timeoutMs
+                setRequestProperty("User-Agent", "TikTokStreakBot-Android")
+            }
+            try {
+                val code = conn.responseCode
+                if (code in setOf(301, 302, 303, 307, 308)) {
+                    val location = conn.getHeaderField("Location")
+                        ?: error("Redirect missing Location header")
+                    if (++redirects > MAX_REDIRECTS) error("Too many redirects while downloading APK")
+                    currentUrl = URI(currentUrl).resolve(location).toString()
+                    continue
+                }
+                if (code !in 200..299) {
+                    error("APK download failed with HTTP $code")
+                }
+
+                val totalBytes = conn.contentLengthLong
+                var downloaded = 0L
+                var lastPct = -1
+                conn.inputStream.use { input ->
+                    FileOutputStream(tmpFile).use { output ->
+                        val buffer = ByteArray(16 * 1024)
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read <= 0) break
+                            output.write(buffer, 0, read)
+                            downloaded += read
+                            if (totalBytes > 0L) {
+                                val pct = ((downloaded * 100L) / totalBytes).toInt().coerceIn(0, 100)
+                                if (pct != lastPct) {
+                                    lastPct = pct
+                                    onProgress(pct)
+                                }
+                            }
+                        }
+                    }
+                }
+                if (lastPct < 100) onProgress(100)
+
+                if (destFile.exists()) destFile.delete()
+                if (!tmpFile.renameTo(destFile)) {
+                    tmpFile.copyTo(destFile, overwrite = true)
+                    tmpFile.delete()
+                }
+                return destFile
+            } finally {
+                conn.disconnect()
+            }
+        }
+    }
+
+    private fun JSONObject.safeString(key: String): String =
+        if (isNull(key)) "" else optString(key, "")
+}

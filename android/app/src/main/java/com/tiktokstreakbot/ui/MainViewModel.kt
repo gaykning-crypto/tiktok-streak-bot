@@ -1,8 +1,10 @@
 package com.tiktokstreakbot.ui
 
 import android.app.Application
+import android.content.Context
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.tiktokstreakbot.BuildConfig
 import com.tiktokstreakbot.TikTokStreakApp
 import com.tiktokstreakbot.data.AppConfig
 import com.tiktokstreakbot.data.AuthState
@@ -11,15 +13,30 @@ import com.tiktokstreakbot.data.LogEntry
 import com.tiktokstreakbot.data.MessageMode
 import com.tiktokstreakbot.scheduler.DispatchForegroundService
 import com.tiktokstreakbot.scheduler.RolloverCalculator
+import com.tiktokstreakbot.updater.ApkInstaller
+import com.tiktokstreakbot.updater.AppUpdateInfo
+import com.tiktokstreakbot.updater.UpdateChecker
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 import java.time.LocalDate
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
+
+sealed class UpdateUiState {
+    data object Idle : UpdateUiState()
+    data object Checking : UpdateUiState()
+    data object UpToDate : UpdateUiState()
+    data class Available(val info: AppUpdateInfo) : UpdateUiState()
+    data class Downloading(val info: AppUpdateInfo, val percent: Int) : UpdateUiState()
+    data class Error(val info: AppUpdateInfo?, val message: String) : UpdateUiState()
+}
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -45,9 +62,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _saveFeedback = MutableStateFlow<String?>(null)
     val saveFeedback: StateFlow<String?> = _saveFeedback.asStateFlow()
 
+    private val _updateState = MutableStateFlow<UpdateUiState>(UpdateUiState.Idle)
+    val updateState: StateFlow<UpdateUiState> = _updateState.asStateFlow()
+
+    val appVersion: String = BuildConfig.VERSION_NAME
+
     init {
         startCountdownLoop()
         startAuthSyncLoop()
+        checkForUpdates(manual = false)
     }
 
     private fun startCountdownLoop() {
@@ -160,5 +183,78 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearSaveFeedback() {
         _saveFeedback.value = null
+    }
+
+    fun checkForUpdates(manual: Boolean = true) {
+        if (_updateState.value is UpdateUiState.Downloading || _updateState.value is UpdateUiState.Checking) {
+            return
+        }
+        if (manual) {
+            _updateState.value = UpdateUiState.Checking
+            app.logStore.append("Checking GitHub Releases for updates (current v$appVersion)...")
+        }
+        viewModelScope.launch {
+            val found = withContext(Dispatchers.IO) {
+                UpdateChecker.checkForUpdate(currentVersion = appVersion)
+            }
+            if (found != null) {
+                _updateState.value = UpdateUiState.Available(found)
+                app.logStore.append("Update available: v${found.version} (current v$appVersion).")
+            } else if (manual) {
+                _updateState.value = UpdateUiState.UpToDate
+                app.logStore.append("Up to date (v$appVersion) or GitHub Releases unreachable.")
+            }
+        }
+    }
+
+    fun dismissUpdateBanner() {
+        if (_updateState.value !is UpdateUiState.Downloading) {
+            _updateState.value = UpdateUiState.Idle
+        }
+    }
+
+    fun downloadAndInstallUpdate(context: Context) {
+        val info = when (val state = _updateState.value) {
+            is UpdateUiState.Available -> state.info
+            is UpdateUiState.Error -> state.info ?: return
+            else -> return
+        }
+
+        if (!ApkInstaller.canInstallPackages(context)) {
+            app.logStore.append("Allow 'Install unknown apps' for TikTok Streak Bot, then tap UPDATE again.")
+            runCatching { context.startActivity(ApkInstaller.unknownSourcesSettingsIntent(context)) }
+            return
+        }
+
+        _updateState.value = UpdateUiState.Downloading(info, 0)
+        viewModelScope.launch {
+            try {
+                app.logStore.append("Downloading TikTokStreakBot v${info.version}...")
+                val apkFile = File(app.cacheDir, "updates/TikTokStreakBot-update.apk")
+                withContext(Dispatchers.IO) {
+                    UpdateChecker.downloadApk(
+                        url = info.downloadUrl,
+                        destFile = apkFile,
+                        onProgress = { pct ->
+                            _updateState.value = UpdateUiState.Downloading(info, pct)
+                        }
+                    )
+                }
+                _updateState.value = UpdateUiState.Available(info)
+                val launched = ApkInstaller.installApk(app, apkFile)
+                if (launched) {
+                    app.logStore.append("Opened Android installer for v${info.version}.")
+                } else {
+                    _updateState.value = UpdateUiState.Error(info, "Could not open installer")
+                    app.logStore.append("✗ Could not launch Android APK installer.")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val msg = e.message ?: "Download failed"
+                _updateState.value = UpdateUiState.Error(info, msg)
+                app.logStore.append("✗ Update download failed: $msg")
+            }
+        }
     }
 }

@@ -8,12 +8,27 @@ android {
     namespace = "com.tiktokstreakbot"
     compileSdk = 35
 
+    val rawVersionName = (System.getenv("APP_VERSION_NAME") ?: "1.2.0")
+        .trim()
+        .removePrefix("v")
+        .removePrefix("V")
+        .ifEmpty { "1.2.0" }
+    val versionParts = rawVersionName.split(".").mapNotNull { it.toIntOrNull() }
+    val computedVersionCode = if (versionParts.isNotEmpty()) {
+        val major = versionParts.getOrElse(0) { 1 }
+        val minor = versionParts.getOrElse(1) { 0 }
+        val patch = versionParts.getOrElse(2) { 0 }
+        (major * 10000 + minor * 100 + patch).coerceAtLeast(1)
+    } else {
+        10200
+    }
+
     defaultConfig {
         applicationId = "com.tiktokstreakbot"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.1.0"
+        versionCode = computedVersionCode
+        versionName = rawVersionName
     }
 
     val keystorePath = System.getenv("ANDROID_KEYSTORE_PATH")
@@ -61,6 +76,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     testOptions {
