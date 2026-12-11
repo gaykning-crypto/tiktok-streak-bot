@@ -1,0 +1,203 @@
+package com.tiktokstreakbot.ui
+
+import android.annotation.SuppressLint
+import android.app.AlertDialog
+import android.graphics.Color
+import android.os.Bundle
+import android.os.Message
+import android.view.Gravity
+import android.view.ViewGroup
+import android.webkit.CookieManager
+import android.webkit.WebChromeClient
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.TextView
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.enableEdgeToEdge
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.lifecycle.lifecycleScope
+import com.tiktokstreakbot.TikTokStreakApp
+import com.tiktokstreakbot.engine.DomScriptParser
+import com.tiktokstreakbot.engine.TikTokDomScripts
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+
+class LoginWebViewActivity : ComponentActivity() {
+
+    private var webView: WebView? = null
+    private var popupDialog: AlertDialog? = null
+    private var loginCompleted = false
+
+    @SuppressLint("SetJavaScriptEnabled")
+    override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
+        )
+        super.onCreate(savedInstanceState)
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#121212"))
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+        ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
+            val bars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime()
+            )
+            v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            insets
+        }
+
+        val topBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setBackgroundColor(Color.parseColor("#1A1A1A"))
+            setPadding(24, 24, 24, 24)
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        val title = TextView(this).apply {
+            text = "LOGIN TO TIKTOK"
+            setTextColor(Color.WHITE)
+            textSize = 14f
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+
+        val cancelBtn = Button(this).apply {
+            text = "CANCEL"
+            setBackgroundColor(Color.parseColor("#2B2B2B"))
+            setTextColor(Color.WHITE)
+            setOnClickListener {
+                setResult(RESULT_CANCELED)
+                finish()
+            }
+        }
+
+        topBar.addView(title)
+        topBar.addView(cancelBtn)
+
+        val wv = WebView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            )
+            configureLoginWebView(this)
+        }
+        webView = wv
+
+        root.addView(topBar)
+        root.addView(wv)
+        setContentView(root)
+
+        wv.loadUrl(TikTokDomScripts.TIKTOK_MESSAGES_URL)
+        startLoginPolling(wv)
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun configureLoginWebView(target: WebView) {
+        target.settings.javaScriptEnabled = true
+        target.settings.domStorageEnabled = true
+        target.settings.databaseEnabled = true
+        target.settings.userAgentString = TikTokDomScripts.DESKTOP_USER_AGENT
+        target.settings.javaScriptCanOpenWindowsAutomatically = true
+        target.settings.setSupportMultipleWindows(true)
+
+        val cm = CookieManager.getInstance()
+        cm.setAcceptCookie(true)
+        cm.setAcceptThirdPartyCookies(target, true)
+
+        target.webViewClient = WebViewClient()
+        target.webChromeClient = object : WebChromeClient() {
+            override fun onCreateWindow(
+                view: WebView?,
+                isDialog: Boolean,
+                isUserGesture: Boolean,
+                resultMsg: Message?
+            ): Boolean {
+                if (isFinishing || isDestroyed) return false
+                val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+
+                lateinit var dialogRef: AlertDialog
+                val popup = WebView(this@LoginWebViewActivity).apply {
+                    settings.javaScriptEnabled = true
+                    settings.domStorageEnabled = true
+                    settings.databaseEnabled = true
+                    settings.javaScriptCanOpenWindowsAutomatically = true
+                    settings.userAgentString = TikTokDomScripts.DESKTOP_USER_AGENT
+                    cm.setAcceptCookie(true)
+                    cm.setAcceptThirdPartyCookies(this, true)
+                    webViewClient = WebViewClient()
+                    webChromeClient = object : WebChromeClient() {
+                        override fun onCloseWindow(window: WebView?) {
+                            dialogRef.dismiss()
+                        }
+                    }
+                }
+
+                popupDialog?.dismiss()
+                dialogRef = AlertDialog.Builder(this@LoginWebViewActivity)
+                    .setView(popup)
+                    .setNegativeButton("Close") { d, _ -> d.dismiss() }
+                    .setOnDismissListener {
+                        if (popupDialog === dialogRef) {
+                            popupDialog = null
+                        }
+                        runCatching { popup.stopLoading() }
+                        runCatching { popup.loadUrl("about:blank") }
+                        runCatching { (popup.parent as? ViewGroup)?.removeView(popup) }
+                        runCatching { popup.destroy() }
+                    }
+                    .show()
+                popupDialog = dialogRef
+
+                transport.webView = popup
+                resultMsg.sendToTarget()
+                return true
+            }
+        }
+    }
+
+    private fun startLoginPolling(wv: WebView) {
+        val app = application as TikTokStreakApp
+        lifecycleScope.launch {
+            while (isActive && !loginCompleted) {
+                delay(1000L)
+                if (isFinishing || isDestroyed) break
+                wv.evaluateJavascript(TikTokDomScripts.SCRIPT_CHECK_LOGIN_STATE) { raw ->
+                    if (loginCompleted || isFinishing || isDestroyed) return@evaluateJavascript
+                    val check = DomScriptParser.parseLoginCheck(raw)
+                    if (check.hasPositiveSignal) {
+                        loginCompleted = true
+                        popupDialog?.dismiss()
+                        app.sessionStore.markAuthenticated()
+                        app.logStore.append("✓ TikTok login successful! Session saved.")
+                        setResult(RESULT_OK)
+                        finish()
+                    }
+                }
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        popupDialog?.dismiss()
+        popupDialog = null
+        webView?.let { wv ->
+            runCatching { CookieManager.getInstance().flush() }
+            runCatching { wv.stopLoading() }
+            runCatching { (wv.parent as? ViewGroup)?.removeView(wv) }
+            runCatching { wv.destroy() }
+        }
+        webView = null
+        super.onDestroy()
+    }
+}

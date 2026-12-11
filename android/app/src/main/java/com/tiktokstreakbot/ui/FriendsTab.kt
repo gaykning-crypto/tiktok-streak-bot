@@ -1,0 +1,149 @@
+package com.tiktokstreakbot.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.tiktokstreakbot.data.AppConfig
+import com.tiktokstreakbot.data.FriendTarget
+
+@Composable
+fun FriendsTab(
+    config: AppConfig,
+    todayDate: String,
+    isRunning: Boolean,
+    onRefreshInbox: () -> Unit,
+    onToggleFriend: (String, Boolean) -> Unit,
+    onSendTest: (String, String) -> Unit
+) {
+    val friendList = config.friends.values.sortedWith(
+        compareByDescending<FriendTarget> { it.enabled }
+            .thenBy { it.name.lowercase() }
+    )
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(12.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "TARGETS (${friendList.count { it.enabled }} / ${friendList.size})",
+                color = MonoColors.TextMuted,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                fontFamily = FontFamily.Monospace
+            )
+            Button(
+                onClick = onRefreshInbox,
+                enabled = !isRunning,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MonoColors.ButtonWhite,
+                    contentColor = MonoColors.BgDark
+                ),
+                shape = RoundedCornerShape(4.dp)
+            ) {
+                Text(
+                    text = if (isRunning) "SYNCING..." else "REFRESH INBOX",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        if (friendList.isEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MonoColors.PanelBg, RoundedCornerShape(4.dp))
+                    .border(1.dp, MonoColors.Border, RoundedCornerShape(4.dp))
+                    .padding(16.dp)
+            ) {
+                Text(
+                    text = "No friends synced yet. Tap LOGIN first, then tap REFRESH INBOX.",
+                    color = MonoColors.TextMuted,
+                    fontSize = 12.sp,
+                    fontFamily = FontFamily.Monospace
+                )
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(friendList, key = { it.id }) { friend ->
+                    val sentToday = (friend.lastSent ?: "").startsWith(todayDate)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(MonoColors.PanelBg, RoundedCornerShape(4.dp))
+                            .border(1.dp, MonoColors.Border, RoundedCornerShape(4.dp))
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Checkbox(
+                            checked = friend.enabled,
+                            onCheckedChange = { onToggleFriend(friend.id, it) },
+                            colors = CheckboxDefaults.colors(
+                                checkedColor = MonoColors.ButtonWhite,
+                                uncheckedColor = MonoColors.TextMuted,
+                                checkmarkColor = MonoColors.BgDark
+                            )
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = friend.name,
+                                color = MonoColors.TextWhite,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = if (sentToday) "SENT TODAY" else "PENDING",
+                                color = if (sentToday) MonoColors.StatusGreen else MonoColors.TextMuted,
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(6.dp))
+                        OutlinedButton(
+                            onClick = { onSendTest(friend.id, friend.name) },
+                            enabled = !isRunning,
+                            shape = RoundedCornerShape(4.dp)
+                        ) {
+                            Text("TEST", color = MonoColors.TextWhite, fontSize = 11.sp)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
