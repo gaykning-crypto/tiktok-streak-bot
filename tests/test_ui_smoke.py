@@ -416,29 +416,14 @@ def test_monochrome_app_instantiation_and_features(tmp_path, monkeypatch):
         app.destroy()
 
 
-def test_boot_before_rollover_time_leaves_done_day_unset(tmp_path, monkeypatch):
+def test_boot_before_rollover_time_leaves_done_day_unset():
     from datetime import datetime
-    if datetime.now().strftime("%H:%M") >= "23:59":
-        pytest.skip("Skipped at 23:59 local time")
-
-    monkeypatch.setattr("tiktok_bot.ui.get_log_path", lambda: tmp_path / "app.log")
-    mock_config = MagicMock(spec=ConfigManager)
-    mock_config.get_schedule_time.return_value = "23:00"
-    mock_config.get_rollover_time.return_value = "23:59"
-    mock_config.get_auto_send_on_startup.return_value = True
-    mock_config.get_message_mode.return_value = "default"
-    mock_config.get_custom_pool.return_value = ["🔥"]
-    mock_config.get_friend_targets.return_value = {}
-
-    mock_engine = MagicMock(spec=TikTokEngine)
-    mock_engine.is_authenticated.return_value = True
-    mock_scheduler = MagicMock(spec=SchedulerEngine)
-    mock_scheduler.get_seconds_until_next_run.return_value = 3600
-
     from tiktok_bot.ui import MonochromeApp
-    app = MonochromeApp(mock_config, mock_engine, mock_scheduler)
-    try:
-        assert app._rollover_done_day is None
-    finally:
-        app.withdraw()
-        app.destroy()
+
+    before_reset = datetime(2026, 12, 11, 3, 59, 0)
+    at_reset = datetime(2026, 12, 11, 4, 0, 0)
+    after_reset = datetime(2026, 12, 11, 23, 30, 0)
+
+    assert MonochromeApp._compute_initial_rollover_done_day(before_reset, "04:00") is None
+    assert MonochromeApp._compute_initial_rollover_done_day(at_reset, "04:00") == "2026-12-11"
+    assert MonochromeApp._compute_initial_rollover_done_day(after_reset, "04:00") == "2026-12-11"

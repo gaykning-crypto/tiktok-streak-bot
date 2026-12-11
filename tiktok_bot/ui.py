@@ -55,8 +55,10 @@ class MonochromeApp(ctk.CTk):
         self._pending_rollover_retry_id = None
         self._pending_dot_pulse_id = None
         self._pending_update_check_id = None
+        self._pending_countdown_id = None
+        self._pending_startup_catchup_id = None
         now = datetime.now()
-        self._rollover_done_day = now.strftime("%Y-%m-%d") if now.strftime("%H:%M") >= self._get_rollover_time_safe() else None
+        self._rollover_done_day = self._compute_initial_rollover_done_day(now, self._get_rollover_time_safe())
         self._rollover_retry_count = 0
         self._last_tick_ts = time.time()
         self._action_queue = queue.Queue()
@@ -69,8 +71,13 @@ class MonochromeApp(ctk.CTk):
         self._update_status_indicator()
         self._update_today_summary()
         self._refresh_countdown()
-        self.after(3000, self._check_startup_catchup)
+        self._pending_startup_catchup_id = self.after(3000, self._check_startup_catchup)
         self._pending_update_check_id = self.after(2500, self._trigger_update_check_silent)
+
+    @staticmethod
+    def _compute_initial_rollover_done_day(now: datetime, rollover_time: str) -> Optional[str]:
+        """Leave rollover pending if app launches before today's custom reset time."""
+        return now.strftime("%Y-%m-%d") if now.strftime("%H:%M") >= rollover_time else None
 
     def _cancel_timer(self, attr_name: str) -> None:
         """Safely cancel a tracked Tkinter `after` timer attribute if active."""
@@ -84,7 +91,14 @@ class MonochromeApp(ctk.CTk):
 
     def destroy(self):
         """Cancel pending UI timers cleanly before tearing down window."""
-        for attr in ("_pending_sleep_id", "_pending_rollover_retry_id", "_pending_dot_pulse_id", "_pending_update_check_id"):
+        for attr in (
+            "_pending_sleep_id",
+            "_pending_rollover_retry_id",
+            "_pending_dot_pulse_id",
+            "_pending_update_check_id",
+            "_pending_countdown_id",
+            "_pending_startup_catchup_id",
+        ):
             self._cancel_timer(attr)
         super().destroy()
 
@@ -640,7 +654,7 @@ class MonochromeApp(ctk.CTk):
         finally:
             try:
                 if self.winfo_exists():
-                    self.after(1000, self._refresh_countdown)
+                    self._pending_countdown_id = self.after(1000, self._refresh_countdown)
             except Exception:
                 pass
 
