@@ -13,9 +13,11 @@ Keep your TikTok DM streaks alive automatically — **100% locally** on **Window
 - **Automatic Daily Scheduling & Custom Rollover:** Set your daily send time (default `23:00`) and customizable day-reset catch-up time (default `00:00`).
 - **Locked-Screen & Wake Resilience:** Automatically retries up to **5 times** (60 seconds apart) if your PC just woke from sleep or your phone briefly loses signal.
 - **Zero Duplicate Sends:** Tracks who already received a streak today so friends are never spammed.
+- **Smart Inbox Sync & Friend Search:** Automatically syncs your 1-on-1 friends and group chats right after sign-in, quietly refreshes on open after a configurable cooldown (`Off` / `6h` / `12h` / `24h` — zero background battery), and lets you filter friends instantly.
+- **Single & Group Test Delivery:** Test one friend (`TEST`) or batch-test all checked targets (`TEST SELECTED` / `GROUP TEST`), with live per-chat status (`✓ Test sent`, `✗ Failed`, or latest inbox message preview) right under each name.
 - **Flexible Message Modes:** Send a fixed message (`🔥`), pick randomly from a custom pool, or rotate sequentially each day.
-- **Activity-First Monochrome UI:** Opens straight to your live **Activity Log** with a `TODAY: X / Y SENT` counter, real-time synced green/red status dot, and per-friend **TEST** button.
-- **In-App Auto-Updater:** Checks GitHub Releases automatically on startup and lets you update in one click (auto-restarts on Windows; downloads & launches Android's installer on mobile).
+- **Activity-First Monochrome UI:** Opens straight to your live **Activity Log** with a `TODAY: X / Y SENT` counter and a real-time synced green/red session dot.
+- **In-App Auto-Updater:** Checks GitHub Releases automatically on startup and updates in one click — auto-restarts on Windows and updates in-place on Android while keeping your TikTok login and settings intact.
 - **Private by Design:** Your TikTok session cookies, friend list, and logs stay strictly on your own device.
 
 ---
@@ -38,20 +40,20 @@ Grab the latest builds from the **[Releases Page](https://github.com/gaykning-cr
 1. Download **`TikTokStreakBot-windows.zip`** from the latest release.
 2. Extract the entire folder somewhere permanent (keep `TikTokStreakBot.exe` together with its `_internal` folder).
 3. Launch **`TikTokStreakBot.exe`**.
-4. Click **`LOGIN`** in the top right and sign into TikTok *(first run automatically downloads the local browser engine once)*.
-5. Open **`FRIENDS / TARGETS`** → click **`REFRESH INBOX`** → check the friends you want to keep streaks with → click **`TEST`** on one friend to verify delivery.
-6. *(Optional)* Open **`SCHEDULE & CONFIG`** to customize your daily run time, rollover reset time, message pool, Windows startup, or auto-sleep after dispatch.
+4. Click **`LOGIN`** in the top right and sign into TikTok *(first run automatically downloads the local browser engine once, and your inbox auto-syncs right after sign-in)*.
+5. Open **`FRIENDS / TARGETS`** → check the friends/groups you want to keep streaks with → click **`TEST SEND`** on one friend or **`GROUP TEST (SELECTED)`** to verify delivery.
+6. *(Optional)* Open **`SCHEDULE & CONFIG`** to customize your daily run time, rollover reset time, auto-refresh cooldown, Windows startup, or auto-sleep after dispatch.
 
 ### Android (Mobile APK)
 1. On your Android phone, download **`TikTokStreakBot-android.apk`** from the latest release.
-2. Open the downloaded `.apk` and allow **Install unknown apps** when prompted.
+2. Open the downloaded `.apk` and allow **Install unknown apps** when prompted *(if Google Play Protect shows an "Unsafe app blocked" popup because the APK is sideloaded from GitHub, tap **More details → Install anyway**)*.
 3. Launch **TikTok Streak Bot** and tap the 3 setup buttons at the top so Android does not kill scheduled background runs while your screen is locked:
    - **Unrestricted Battery**
    - **Exact Alarms** (Android 12+)
    - **Notifications** (Android 13+)
-4. Tap **`LOGIN`** and sign into your TikTok account.
-5. Open **`FRIENDS`** → tap **`REFRESH INBOX`** → enable your friends → tap **`TEST`** to verify sending.
-6. Open **`SCHEDULE`** to set your daily run time, rollover time, and message templates, then tap **`SAVE SETTINGS`**.
+4. Tap **`LOGIN`** and sign into your TikTok account *(your inbox refreshes automatically as soon as login completes)*.
+5. Open **`FRIENDS`** → check your friends/groups → tap **`TEST`** or **`TEST SELECTED (N)`** to verify sending.
+6. Open **`SCHEDULE`** to set your daily run time, rollover time, inbox auto-refresh cooldown (`OFF / 6H / 12H / 24H`), and message templates, then tap **`SAVE SETTINGS`**.
 
 ---
 
@@ -59,7 +61,8 @@ Grab the latest builds from the **[Releases Page](https://github.com/gaykning-cr
 
 - **Status dot turns red (`EXPIRED`):** TikTok periodically expires web sessions. Tap **`RE-LOGIN`** (Android also sends a push notification when this happens) and sign back in.
 - **Android didn't send while screen was locked:** Double-check that **Unrestricted Battery** and **Exact Alarms** are granted for TikTok Streak Bot in Android App Settings (some brands like Xiaomi/Samsung/OPPO also have an "Auto-start" toggle in App Info).
-- **Friend missing from inbox list:** Make sure you have an existing DM conversation with them on TikTok, then run **`REFRESH INBOX`** again.
+- **Friend missing from inbox list:** Make sure you have an existing DM conversation with them on TikTok, then tap **`REFRESH INBOX`** (Android) or **`FETCH FROM TIKTOK INBOX`** (Windows).
+- **Updating to a newer version:** Tap the green **`UPDATE`** banner inside the app (or **CHECK UPDATES** in `SCHEDULE`). Signed releases update in-place without losing your TikTok login or settings.
 
 ---
 
