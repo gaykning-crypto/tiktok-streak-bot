@@ -411,6 +411,22 @@ def test_monochrome_app_instantiation_and_features(tmp_path, monkeypatch):
         app._dismiss_update_banner()
         assert app._update_banner_visible is False
 
+        # 15. Group Test (Selected) triggers force dispatch for checked friends
+        assert hasattr(app, "group_test_btn")
+        mock_config.get_friend_targets.return_value = {
+            "u1": {"name": "Alice", "enabled": True, "last_sent": None},
+            "u2": {"name": "Bob", "enabled": True, "last_sent": None},
+        }
+        mock_engine.dispatch_streaks_to_targets.reset_mock()
+        app._is_busy = False
+        app._trigger_group_test_selected()
+        for _ in range(30):
+            app.update()
+            if not app._is_busy:
+                break
+            time.sleep(0.05)
+        mock_engine.dispatch_streaks_to_targets.assert_called_with(force=True, log_callback=app.log)
+
     finally:
         app.withdraw()
         app.destroy()

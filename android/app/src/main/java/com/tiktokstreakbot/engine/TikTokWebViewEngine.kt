@@ -2,7 +2,9 @@ package com.tiktokstreakbot.engine
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.view.KeyEvent
 import android.view.View
+import android.view.inputmethod.EditorInfo
 import android.webkit.CookieManager
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -114,34 +116,18 @@ class TikTokWebViewEngine(
                     val msg = batchSequentialMsg ?: configStore.getNextMessage()
                     onLog("Sending '$msg' to ${target.name}...")
 
-                    val selected = findAndClickConversation(webView, target.id, target.name)
-                    if (!selected) {
-                        failed++
-                        onLog("✗ Could not find chat item for ${target.name}")
-                        continue
-                    }
-
-                    delay(600)
-                    val sendRes = DomScriptParser.parseTypeAndSendResult(
-                        evalJs(webView, TikTokDomScripts.scriptTypeAndSend(msg))
+                    val ok = sendMessageInOpenPage(
+                        webView = webView,
+                        userId = target.id,
+                        name = target.name,
+                        message = msg,
+                        logPrefix = "",
+                        onLog = onLog
                     )
-                    if (!sendRes.ok) {
-                        failed++
-                        onLog("✗ Composer failed for ${target.name} (${sendRes.detail})")
-                        continue
-                    }
-
-                    delay(1200)
-                    val cleared = DomScriptParser.parseInputClearedResult(
-                        evalJs(webView, TikTokDomScripts.SCRIPT_VERIFY_INPUT_CLEARED)
-                    )
-                    if (cleared) {
-                        configStore.recordStreakSent(target.id)
+                    if (ok) {
                         sent++
-                        onLog("✓ Sent streak to ${target.name}")
                     } else {
                         failed++
-                        onLog("✗ Message did not clear composer for ${target.name}; will retry.")
                     }
                 }
 
@@ -180,37 +166,142 @@ class TikTokWebViewEngine(
                 return@withOffscreenWebView false
             }
 
-            val selected = findAndClickConversation(webView, userId, label)
-            if (!selected) {
-                onLog("[TEST] ✗ Could not find conversation for $label")
-                return@withOffscreenWebView false
-            }
-
-            delay(600)
-            val typed = DomScriptParser.parseTypeAndSendResult(
-                evalJs(webView, TikTokDomScripts.scriptTypeAndSend(message))
+            sendMessageInOpenPage(
+                webView = webView,
+                userId = userId,
+                name = label,
+                message = message,
+                logPrefix = "[TEST] ",
+                onLog = onLog
             )
-            if (!typed.ok) {
-                onLog("[TEST] ✗ Could not type/send message (${typed.detail})")
-                return@withOffscreenWebView false
-            }
-
-            delay(1200)
-            val cleared = DomScriptParser.parseInputClearedResult(
-                evalJs(webView, TikTokDomScripts.SCRIPT_VERIFY_INPUT_CLEARED)
-            )
-            if (cleared) {
-                configStore.recordStreakSent(userId)
-                onLog("[TEST] ✓ Test message sent to $label!")
-                true
-            } else {
-                onLog("[TEST] ✗ Message remained in input box for $label.")
-                false
-            }
         }
     } catch (_: TimeoutCancellationException) {
         onLog("[TEST] ✗ Test message timed out after 180s.")
         false
+    }
+
+    private suspend fun sendMessageInOpenPage(
+        webView: WebView,
+        userId: String,
+        name: String,
+        message: String,
+        logPrefix: String,
+        onLog: (String) -> Unit
+    ): Boolean {
+        val selected = findAndClickConversation(webView, userId, name)
+        if (!selected) {
+            onLog("${logPrefix}✗ Could not find conversation for $name")
+            return false
+        }
+
+        val editorReady = waitForInputEditor(webView)
+        if (!editorReady) {
+            onLog("${logPrefix}✗ Chat input box did not load for $name")
+            return false
+        }
+
+        // Step 1: Insert text using React/Draft.js/Lexical-compatible paste/execCommand/beforeinput
+        var insertRes = DomScriptParser.parseTypeAndSendResult(
+            evalJs(webView, TikTokDomScripts.scriptInsertMessage(message))
+        )
+
+        // Native Android InputConnection fallback if JS insertion could not populate editor
+        if (!insertRes.ok) {
+            commitTextViaInputConnection(webView, message)
+            delay(250)
+            val afterNative = DomScriptParser.parseInputClearedDetail(
+                evalJs(webView, TikTokDomScripts.scriptVerifyInputCleared(message))
+            )
+            if (!afterNative.cleared) {
+                insertRes = DomScriptParser.ActionBoolResult(true, "native-ic")
+            }
+        }
+
+        if (!insertRes.ok) {
+            onLog("${logPrefix}✗ Could not type message for $name (${insertRes.detail})")
+            return false
+        }
+
+        // Let React 18 / Draft.js commit EditorState and mount/enable TikTok's Send button
+        delay(450)
+
+        // Step 2: Click Send button (including SVG [data-e2e='message-send']) and fire JS Enter
+        val sendRes = DomScriptParser.parseTypeAndSendResult(
+            evalJs(webView, TikTokDomScripts.SCRIPT_TRIGGER_SEND)
+        )
+
+        // Step 3: Check if cleared; if not, dispatch native trusted Android KEYCODE_ENTER + retry Send
+        delay(400)
+        var verify = DomScriptParser.parseInputClearedDetail(
+            evalJs(webView, TikTokDomScripts.scriptVerifyInputCleared(message))
+        )
+        var usedNativeEnter = false
+        if (!verify.cleared) {
+            usedNativeEnter = true
+            dispatchNativeEnterKey(webView)
+            delay(350)
+            evalJs(webView, TikTokDomScripts.SCRIPT_TRIGGER_SEND)
+            verify = waitForInputCleared(webView, message, timeoutMs = 2_000L)
+        }
+
+        return if (verify.cleared) {
+            configStore.recordStreakSent(userId)
+            onLog("${logPrefix}✓ Sent streak to $name")
+            true
+        } else {
+            val diag = "type=${insertRes.detail}, send=${sendRes.detail}${if (usedNativeEnter) "+nativeEnter" else ""}, rem='${verify.remaining}'"
+            onLog("${logPrefix}✗ Message remained in input box for $name ($diag)")
+            false
+        }
+    }
+
+    private suspend fun waitForInputEditor(webView: WebView, timeoutMs: Long = 5_000L): Boolean {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            val ready = DomScriptParser.parseReadyCheck(
+                evalJs(webView, TikTokDomScripts.SCRIPT_HAS_INPUT_EDITOR)
+            )
+            if (ready) return true
+            delay(250)
+        }
+        return false
+    }
+
+    private suspend fun waitForInputCleared(
+        webView: WebView,
+        expectedMessage: String,
+        timeoutMs: Long = 2_000L
+    ): DomScriptParser.InputClearedResult {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        var last = DomScriptParser.InputClearedResult(false, "timeout")
+        while (System.currentTimeMillis() < deadline) {
+            last = DomScriptParser.parseInputClearedDetail(
+                evalJs(webView, TikTokDomScripts.scriptVerifyInputCleared(expectedMessage))
+            )
+            if (last.cleared) return last
+            delay(250)
+        }
+        return last
+    }
+
+    private suspend fun commitTextViaInputConnection(webView: WebView, text: String) {
+        withContext(Dispatchers.Main) {
+            runCatching {
+                webView.requestFocus()
+                val ic = webView.onCreateInputConnection(EditorInfo())
+                ic?.commitText(text, 1)
+            }
+        }
+    }
+
+    private suspend fun dispatchNativeEnterKey(webView: WebView) {
+        withContext(Dispatchers.Main) {
+            runCatching {
+                webView.requestFocus()
+                webView.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER))
+                webView.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER))
+            }
+        }
     }
 
     private suspend fun findAndClickConversation(
@@ -348,6 +439,8 @@ class TikTokWebViewEngine(
     private suspend fun <T> withOffscreenWebView(block: suspend (WebView) -> T): T {
         val webView = withContext(Dispatchers.Main) {
             WebView(appContext).apply {
+                isFocusable = true
+                isFocusableInTouchMode = true
                 settings.javaScriptEnabled = true
                 settings.domStorageEnabled = true
                 settings.databaseEnabled = true
@@ -364,6 +457,7 @@ class TikTokWebViewEngine(
                 layout(0, 0, 1280, 900)
                 onResume()
                 resumeTimers()
+                requestFocus()
             }
         }
         return try {

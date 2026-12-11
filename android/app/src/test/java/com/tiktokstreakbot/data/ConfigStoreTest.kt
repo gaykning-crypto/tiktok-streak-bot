@@ -233,4 +233,22 @@ class ConfigStoreTest {
         val loaded = ConfigStore(file).getConfig().friends["u1"]
         assertEquals(0, loaded?.streakCount)
     }
+
+    @Test
+    fun setAllFriendsEnabledTogglesEveryTargetAtomically() {
+        val file = File(tempFolder.root, "config.json")
+        val store = ConfigStore(file)
+        store.mergeFetchedConversations(
+            listOf(
+                ConversationSummary("u1", "Alice"),
+                ConversationSummary("u2", "Bob")
+            )
+        )
+
+        store.setAllFriendsEnabled(true)
+        assertTrue(ConfigStore(file).getConfig().friends.values.all { it.enabled })
+
+        store.setAllFriendsEnabled(false)
+        assertTrue(ConfigStore(file).getConfig().friends.values.none { it.enabled })
+    }
 }

@@ -71,6 +71,12 @@ class DomScriptParserTest {
 
         assertTrue(DomScriptParser.parseInputClearedResult(JSONObject.quote("""{"cleared":true}""")))
         assertFalse(DomScriptParser.parseInputClearedResult(JSONObject.quote("""{"cleared":false}""")))
+
+        val clearedDetail = DomScriptParser.parseInputClearedDetail(
+            JSONObject.quote("""{"cleared":false,"remaining":"🔥"}""")
+        )
+        assertFalse(clearedDetail.cleared)
+        assertEquals("🔥", clearedDetail.remaining)
     }
 
     @Test
@@ -104,8 +110,15 @@ class DomScriptParserTest {
 
     @Test
     fun escapesMessageAndTargetStringsInDomScripts() {
-        val typeScript = TikTokDomScripts.scriptTypeAndSend("Hi \"Alex\"\\\n🔥")
-        assertTrue(typeScript.contains(JSONObject.quote("Hi \"Alex\"\\\n🔥")))
+        val insertScript = TikTokDomScripts.scriptInsertMessage("Hi \"Alex\"\\\n🔥")
+        assertTrue(insertScript.contains(JSONObject.quote("Hi \"Alex\"\\\n🔥")))
+        assertTrue(insertScript.contains("ClipboardEvent('paste'"))
+        assertTrue(insertScript.contains("DataTransfer"))
+
+        assertTrue(TikTokDomScripts.SCRIPT_TRIGGER_SEND.contains("[data-e2e='message-send']"))
+
+        val verifyScript = TikTokDomScripts.scriptVerifyInputCleared("🔥")
+        assertTrue(verifyScript.contains(JSONObject.quote("🔥")))
 
         val selectScript = TikTokDomScripts.scriptSelectConversation("id\"1", "Alice's Chat")
         assertTrue(selectScript.contains(JSONObject.quote("id\"1")))

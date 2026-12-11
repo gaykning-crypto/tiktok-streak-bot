@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -36,6 +37,9 @@ fun FriendsTab(
     todayDate: String,
     isRunning: Boolean,
     onRefreshInbox: () -> Unit,
+    onSelectAll: () -> Unit,
+    onClearAll: () -> Unit,
+    onSendGroupTest: () -> Unit,
     onToggleFriend: (String, Boolean) -> Unit,
     onSendTest: (String, String) -> Unit
 ) {
@@ -43,6 +47,7 @@ fun FriendsTab(
         compareByDescending<FriendTarget> { it.enabled }
             .thenBy { it.name.lowercase() }
     )
+    val selectedCount = friendList.count { it.enabled }
 
     Column(
         modifier = Modifier
@@ -55,7 +60,7 @@ fun FriendsTab(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "TARGETS (${friendList.count { it.enabled }} / ${friendList.size})",
+                text = "TARGETS ($selectedCount / ${friendList.size})",
                 color = MonoColors.TextMuted,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Bold,
@@ -73,8 +78,53 @@ fun FriendsTab(
                 Text(
                     text = if (isRunning) "SYNCING..." else "REFRESH INBOX",
                     fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
                 )
+            }
+        }
+
+        if (friendList.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Button(
+                    onClick = onSendGroupTest,
+                    enabled = !isRunning && selectedCount > 0,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MonoColors.ButtonWhite,
+                        contentColor = MonoColors.BgDark
+                    ),
+                    shape = RoundedCornerShape(4.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(
+                        text = if (isRunning) "SENDING..." else "TEST SELECTED ($selectedCount)",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
+                }
+                OutlinedButton(
+                    onClick = onSelectAll,
+                    enabled = !isRunning,
+                    shape = RoundedCornerShape(4.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                ) {
+                    Text("ALL", color = MonoColors.TextWhite, fontSize = 11.sp, maxLines = 1)
+                }
+                OutlinedButton(
+                    onClick = onClearAll,
+                    enabled = !isRunning && selectedCount > 0,
+                    shape = RoundedCornerShape(4.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                ) {
+                    Text("NONE", color = MonoColors.TextMuted, fontSize = 11.sp, maxLines = 1)
+                }
             }
         }
 

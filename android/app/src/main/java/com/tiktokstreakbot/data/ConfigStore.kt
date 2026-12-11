@@ -154,6 +154,16 @@ class ConfigStore(private val configFile: File) {
         commitUnlocked(current.copy(friends = updatedFriends))
     }
 
+    fun setAllFriendsEnabled(enabled: Boolean) = synchronized(lock) {
+        val current = _configFlow.value
+        if (current.friends.isEmpty()) return
+        val updatedFriends = LinkedHashMap<String, FriendTarget>(current.friends.size)
+        for ((uid, target) in current.friends) {
+            updatedFriends[uid] = target.copy(enabled = enabled)
+        }
+        commitUnlocked(current.copy(friends = updatedFriends))
+    }
+
     fun recordStreakSent(userId: String, now: LocalDateTime = LocalDateTime.now()) = synchronized(lock) {
         val current = _configFlow.value
         val existing = current.friends[userId] ?: return

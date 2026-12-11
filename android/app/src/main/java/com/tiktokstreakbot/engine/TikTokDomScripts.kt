@@ -7,6 +7,28 @@ object TikTokDomScripts {
     const val DESKTOP_USER_AGENT =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
+    private const val JS_FIND_EDITOR_FN = """
+        function findEditorBox() {
+            return document.querySelector("div[data-e2e='dm-new-input-editor'] div[contenteditable='true']") ||
+                   document.querySelector("div[data-e2e='chat-input'] div[contenteditable='true']") ||
+                   document.querySelector("div[contenteditable='true'][role='textbox']") ||
+                   document.querySelector("div[contenteditable='true']") ||
+                   document.querySelector("div[data-e2e='chat-input']");
+        }
+        function readEditorText(box) {
+            if (!box) return '';
+            var dataNodes = box.querySelectorAll("[data-text='true']");
+            if (dataNodes && dataNodes.length > 0) {
+                var acc = '';
+                for (var i = 0; i < dataNodes.length; i++) {
+                    acc += (dataNodes[i].textContent || '');
+                }
+                return acc.replace(/[\u200B\uFEFF]/g, '').trim();
+            }
+            return (box.innerText || box.textContent || '').replace(/[\u200B\uFEFF]/g, '').trim();
+        }
+    """
+
     val SCRIPT_CHECK_LOGIN_STATE = """
         (function() {
             var href = (window.location && window.location.href ? window.location.href : '').toLowerCase();
@@ -26,6 +48,16 @@ object TikTokDomScripts {
         (function() {
             var el = document.querySelector("[data-e2e='dm-new-conversation-item'], [data-e2e='chat-item'], div[class*='DivItemContainer']");
             return JSON.stringify({ ready: !!el });
+        })();
+    """.trimIndent()
+
+    val SCRIPT_HAS_INPUT_EDITOR = """
+        (function() {
+            $JS_FIND_EDITOR_FN
+            var box = findEditorBox();
+            if (!box) return JSON.stringify({ ready: false });
+            var r = box.getBoundingClientRect();
+            return JSON.stringify({ ready: (r.width > 0 && r.height > 0) });
         })();
     """.trimIndent()
 
@@ -131,95 +163,183 @@ object TikTokDomScripts {
         """.trimIndent()
     }
 
-    fun scriptTypeAndSend(message: String): String {
+    /**
+     * Step 1 of sending: focus composer and insert message via React/Draft.js/Lexical-compatible
+     * ClipboardEvent('paste') -> execCommand('insertText') -> InputEvent('beforeinput').
+     * Deliberately does NOT press Enter synchronously so React 18 can commit EditorState first.
+     */
+    fun scriptInsertMessage(message: String): String {
         val quotedMsg = JSONObject.quote(message)
         return """
             (function() {
+                $JS_FIND_EDITOR_FN
                 var msg = $quotedMsg;
-                var box = document.querySelector("div[data-e2e='dm-new-input-editor'] div[contenteditable='true']") ||
-                          document.querySelector("div[data-e2e='chat-input'] div[contenteditable='true']") ||
-                          document.querySelector("div[data-e2e='chat-input']") ||
-                          document.querySelector("div[contenteditable='true']");
+                var box = findEditorBox();
                 if (!box) {
                     return JSON.stringify({ ok: false, detail: "input-not-found" });
                 }
-                box.focus();
-                try {
-                    var range = document.createRange();
-                    range.selectNodeContents(box);
-                    var sel = window.getSelection();
-                    sel.removeAllRanges();
-                    sel.addRange(range);
-                    document.execCommand('delete', false, null);
-                } catch (e) {}
 
-                var inserted = false;
-                try {
-                    inserted = document.execCommand('insertText', false, msg);
-                } catch (e) {}
-
-                var currentText = (box.innerText || box.textContent || '').trim();
-                if (!inserted || currentText.length === 0) {
+                function selectAllInBox() {
                     try {
+                        box.click();
+                        box.focus();
+                        var range = document.createRange();
+                        range.selectNodeContents(box);
+                        var sel = window.getSelection();
+                        sel.removeAllRanges();
+                        sel.addRange(range);
+                    } catch (e) {}
+                }
+
+                selectAllInBox();
+                try { document.execCommand('delete', false, null); } catch (e) {}
+
+                var method = "none";
+
+                // 1. Primary: synthetic ClipboardEvent('paste') with DataTransfer (updates Draft.js & Lexical state even offscreen)
+                try {
+                    var dt = new DataTransfer();
+                    dt.setData('text/plain', msg);
+                    var pasteEvt = new ClipboardEvent('paste', {
+                        clipboardData: dt,
+                        bubbles: true,
+                        cancelable: true
+                    });
+                    box.dispatchEvent(pasteEvt);
+                    if (readEditorText(box).indexOf(msg.trim()) !== -1) {
+                        method = "paste";
+                    }
+                } catch (e) {}
+
+                // 2. Fallback: execCommand('insertText')
+                if (method === "none") {
+                    try {
+                        selectAllInBox();
+                        var okExec = document.execCommand('insertText', false, msg);
+                        if (okExec && readEditorText(box).indexOf(msg.trim()) !== -1) {
+                            method = "execCommand";
+                        }
+                    } catch (e) {}
+                }
+
+                // 3. Fallback: beforeinput + input (still React-friendly without stuffing raw textContent)
+                if (method === "none") {
+                    try {
+                        selectAllInBox();
+                        var dt2 = new DataTransfer();
+                        dt2.setData('text/plain', msg);
                         var bi = new InputEvent('beforeinput', {
-                            inputType: 'insertText',
+                            inputType: 'insertFromPaste',
                             data: msg,
+                            dataTransfer: dt2,
                             bubbles: true,
                             cancelable: true
                         });
                         box.dispatchEvent(bi);
-                    } catch (e) {}
-                    if ((box.innerText || box.textContent || '').trim().length === 0) {
-                        box.textContent = msg;
-                    }
-                    try {
-                        var inp = new InputEvent('input', {
-                            inputType: 'insertText',
-                            data: msg,
-                            bubbles: true
-                        });
-                        box.dispatchEvent(inp);
+                        if (readEditorText(box).indexOf(msg.trim()) !== -1) {
+                            method = "beforeinput";
+                        }
                     } catch (e) {}
                 }
 
-                var enterDown = new KeyboardEvent('keydown', {
-                    key: 'Enter',
-                    code: 'Enter',
-                    keyCode: 13,
-                    which: 13,
-                    bubbles: true,
-                    cancelable: true
+                var finalTxt = readEditorText(box);
+                var hasText = finalTxt.indexOf(msg.trim()) !== -1;
+                return JSON.stringify({
+                    ok: hasText,
+                    detail: method + ":len=" + finalTxt.length
                 });
-                box.dispatchEvent(enterDown);
-                var enterUp = new KeyboardEvent('keyup', {
-                    key: 'Enter',
-                    code: 'Enter',
-                    keyCode: 13,
-                    which: 13,
-                    bubbles: true
-                });
-                box.dispatchEvent(enterUp);
-
-                var sendBtn = document.querySelector("[data-e2e='dm-new-send-button'], [data-e2e='message-send-button'], button[aria-label*='Send']");
-                var clickedBtn = false;
-                if (sendBtn && (box.innerText || box.textContent || '').trim().length > 0) {
-                    sendBtn.click();
-                    clickedBtn = true;
-                }
-                return JSON.stringify({ ok: true, detail: clickedBtn ? "enter+button" : "enter" });
             })();
         """.trimIndent()
     }
 
-    val SCRIPT_VERIFY_INPUT_CLEARED = """
+    /**
+     * Step 2 of sending (invoked after React 18 commits EditorState):
+     * Clicks TikTok's Send button (including SVG icon [data-e2e='message-send']) and dispatches Enter.
+     */
+    val SCRIPT_TRIGGER_SEND = """
         (function() {
-            var box = document.querySelector("div[data-e2e='dm-new-input-editor'] div[contenteditable='true']") ||
-                      document.querySelector("div[data-e2e='chat-input'] div[contenteditable='true']") ||
-                      document.querySelector("div[data-e2e='chat-input']") ||
-                      document.querySelector("div[contenteditable='true']");
-            if (!box) return JSON.stringify({ cleared: false });
-            var txt = (box.innerText || box.textContent || '').replace(/\u200B/g, '').trim();
-            return JSON.stringify({ cleared: txt.length === 0 });
+            $JS_FIND_EDITOR_FN
+            var box = findEditorBox();
+            if (!box) {
+                return JSON.stringify({ ok: false, detail: "input-not-found" });
+            }
+            if (readEditorText(box).length === 0) {
+                return JSON.stringify({ ok: true, detail: "already-cleared" });
+            }
+
+            function fireClick(el) {
+                if (!el) return false;
+                try {
+                    el.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true, view: window }));
+                    el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, view: window }));
+                    el.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, cancelable: true, view: window }));
+                    el.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, view: window }));
+                    el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
+                    return true;
+                } catch (e) {
+                    return false;
+                }
+            }
+
+            var sendSel = "[data-e2e='message-send'], svg[data-e2e='message-send'], [data-e2e='dm-new-send-button'], [data-e2e='message-send-button'], [data-e2e='dm-send-btn'], [class*='StyledSendButton'], [class*='SendButton'], button[aria-label*='Send']";
+            var sendBtn = document.querySelector(sendSel);
+            if (!sendBtn) {
+                var editorRoot = document.querySelector("div[data-e2e='dm-new-input-editor']") || box.parentElement;
+                var container = editorRoot ? (editorRoot.parentElement || editorRoot) : null;
+                if (container) {
+                    sendBtn = container.querySelector("svg[data-e2e], [class*='Send'], button[type='submit']");
+                }
+            }
+
+            var clicked = false;
+            var btnTag = "none";
+            if (sendBtn) {
+                var r = sendBtn.getBoundingClientRect();
+                if (r.width > 0 && r.height > 0) {
+                    btnTag = (sendBtn.tagName || 'EL') + "(" + (sendBtn.getAttribute('data-e2e') || sendBtn.getAttribute('class') || '').slice(0, 24) + ")";
+                    clicked = fireClick(sendBtn);
+                }
+            }
+
+            // Also dispatch Enter key sequence on focused composer if text still present
+            var sentEnter = false;
+            if (readEditorText(box).length > 0) {
+                box.focus();
+                var opts = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, charCode: 13, bubbles: true, cancelable: true };
+                box.dispatchEvent(new KeyboardEvent('keydown', opts));
+                box.dispatchEvent(new KeyboardEvent('keypress', opts));
+                box.dispatchEvent(new KeyboardEvent('keyup', opts));
+                sentEnter = true;
+            }
+
+            return JSON.stringify({
+                ok: clicked || sentEnter,
+                detail: (clicked ? "btn:" + btnTag : "no-btn") + (sentEnter ? "+enter" : "")
+            });
         })();
     """.trimIndent()
+
+    /**
+     * Step 3: Verify our message actually left the composer (ignoring placeholder text).
+     */
+    fun scriptVerifyInputCleared(expectedMessage: String = ""): String {
+        val quotedExpected = JSONObject.quote(expectedMessage.trim())
+        return """
+            (function() {
+                $JS_FIND_EDITOR_FN
+                var expected = $quotedExpected;
+                var box = findEditorBox();
+                if (!box) return JSON.stringify({ cleared: false, remaining: "no-box" });
+                var txt = readEditorText(box);
+                var cleared = (txt.length === 0) || (expected.length > 0 && txt.indexOf(expected) === -1);
+                return JSON.stringify({ cleared: cleared, remaining: txt.slice(0, 40) });
+            })();
+        """.trimIndent()
+    }
+
+    // Legacy compatibility alias for unit tests referencing static verify script
+    val SCRIPT_VERIFY_INPUT_CLEARED: String = scriptVerifyInputCleared("")
+
+    // Legacy compatibility helper for unit tests referencing combined script
+    fun scriptTypeAndSend(message: String): String = scriptInsertMessage(message)
 }

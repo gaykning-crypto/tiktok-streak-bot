@@ -123,11 +123,27 @@ object DomScriptParser {
         }
     }
 
-    fun parseInputClearedResult(rawEvalResult: String?): Boolean {
+    data class InputClearedResult(
+        val cleared: Boolean,
+        val remaining: String = ""
+    )
+
+    fun parseInputClearedDetail(rawEvalResult: String?): InputClearedResult {
         val text = unquoteJsEvalResult(rawEvalResult)
-        if (text.isBlank()) return false
-        return runCatching { JSONObject(text).optBoolean("cleared", false) }.getOrDefault(false)
+        if (text.isBlank()) return InputClearedResult(false, "empty-eval")
+        return try {
+            val obj = JSONObject(text)
+            InputClearedResult(
+                cleared = obj.optBoolean("cleared", false),
+                remaining = obj.safeOptString("remaining")
+            )
+        } catch (_: Exception) {
+            InputClearedResult(false, "parse-error")
+        }
     }
+
+    fun parseInputClearedResult(rawEvalResult: String?): Boolean =
+        parseInputClearedDetail(rawEvalResult).cleared
 
     private fun JSONObject.safeOptString(key: String): String =
         if (isNull(key)) "" else optString(key, "")

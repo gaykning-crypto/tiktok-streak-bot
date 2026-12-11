@@ -393,13 +393,20 @@ class MonochromeApp(ctk.CTk):
         deselect_btn.pack(side="left", padx=5)
 
         send_selected_btn = ctk.CTkButton(
-            top_bar, text="⚡ TEST FIRST-OF-DAY (SELECTED)", font=FONT_MONO, width=220,
+            top_bar, text="⚡ TEST FIRST-OF-DAY", font=FONT_MONO, width=150,
             fg_color=ACTIVE_BG, text_color=TEXT_WHITE, border_width=1, border_color=BORDER_COLOR,
             command=self._trigger_send_selected
         )
-        send_selected_btn.pack(side="left", padx=5)
+        send_selected_btn.pack(side="left", padx=4)
 
-        self.search_entry = ctk.CTkEntry(top_bar, placeholder_text="Filter friends...", font=FONT_MONO, width=160, fg_color=BG_DARK, border_color=BORDER_COLOR)
+        self.group_test_btn = ctk.CTkButton(
+            top_bar, text="GROUP TEST (SELECTED)", font=FONT_MONO, width=165,
+            fg_color=BUTTON_WHITE, text_color=BG_DARK, hover_color=BUTTON_WHITE_HOVER,
+            command=self._trigger_group_test_selected
+        )
+        self.group_test_btn.pack(side="left", padx=4)
+
+        self.search_entry = ctk.CTkEntry(top_bar, placeholder_text="Filter friends...", font=FONT_MONO, width=140, fg_color=BG_DARK, border_color=BORDER_COLOR)
         self.search_entry.pack(side="right")
         self.search_entry.bind("<KeyRelease>", self._on_filter_changed)
 
@@ -916,6 +923,19 @@ class MonochromeApp(ctk.CTk):
         if self._is_busy:
             self.log("An operation is already in progress. Please wait.")
             return
+        self._is_busy = True
+        threading.Thread(target=self._run_streaks, args=(True,), daemon=True).start()
+
+    def _trigger_group_test_selected(self):
+        if self._is_busy:
+            self.log("An operation is already in progress. Please wait.")
+            return
+        targets = self.config.get_friend_targets()
+        selected_count = sum(1 for info in targets.values() if info.get("enabled", False))
+        if selected_count == 0:
+            self.log("[GROUP TEST] Select at least one friend in FRIENDS / TARGETS first.")
+            return
+        self.log(f"[GROUP TEST] Sending test streak to {selected_count} selected friend(s)...")
         self._is_busy = True
         threading.Thread(target=self._run_streaks, args=(True,), daemon=True).start()
 

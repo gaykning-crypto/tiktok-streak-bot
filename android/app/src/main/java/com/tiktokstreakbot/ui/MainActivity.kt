@@ -415,6 +415,9 @@ private fun MainScreen(vm: MainViewModel) {
                     todayDate = todayDate,
                     isRunning = isRunning,
                     onRefreshInbox = { vm.refreshInbox() },
+                    onSelectAll = { vm.setAllFriendsEnabled(true) },
+                    onClearAll = { vm.setAllFriendsEnabled(false) },
+                    onSendGroupTest = { vm.sendGroupTest() },
                     onToggleFriend = { uid, en -> vm.toggleFriend(uid, en) },
                     onSendTest = { uid, name -> vm.sendTest(uid, name) }
                 )

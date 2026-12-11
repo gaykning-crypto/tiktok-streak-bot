@@ -31,6 +31,7 @@ class DispatchForegroundService : Service() {
         val statusText = when (action) {
             ACTION_REFRESH_INBOX -> "Syncing TikTok inbox..."
             ACTION_SEND_TEST -> "Sending test streak..."
+            ACTION_SEND_GROUP_TEST -> "Sending group test streaks..."
             else -> "Sending TikTok streaks..."
         }
 
@@ -80,6 +81,9 @@ class DispatchForegroundService : Service() {
                             app.coordinator.runSendTest(uid, name, msg)
                         }
                     }
+                    ACTION_SEND_GROUP_TEST -> {
+                        app.coordinator.runDispatch(force = true, triggerSource = "group_test")
+                    }
                 }
             } catch (e: Exception) {
                 app.logStore.append("✗ Background service error: ${e.message ?: e::class.java.simpleName}")
@@ -119,6 +123,7 @@ class DispatchForegroundService : Service() {
         const val ACTION_DISPATCH_RETRY = "com.tiktokstreakbot.ACTION_DISPATCH_RETRY"
         const val ACTION_REFRESH_INBOX = "com.tiktokstreakbot.ACTION_REFRESH_INBOX"
         const val ACTION_SEND_TEST = "com.tiktokstreakbot.ACTION_SEND_TEST"
+        const val ACTION_SEND_GROUP_TEST = "com.tiktokstreakbot.ACTION_SEND_GROUP_TEST"
 
         const val EXTRA_RETRY_ATTEMPT = "extra_retry_attempt"
         const val EXTRA_USER_ID = "extra_user_id"
@@ -149,6 +154,13 @@ class DispatchForegroundService : Service() {
                 putExtra(EXTRA_TEST_MESSAGE, message)
             }
             ContextCompat.startForegroundService(context, intent)
+        }
+
+        fun startSendGroupTest(context: Context) {
+            ContextCompat.startForegroundService(
+                context,
+                Intent(context, DispatchForegroundService::class.java).setAction(ACTION_SEND_GROUP_TEST)
+            )
         }
     }
 }

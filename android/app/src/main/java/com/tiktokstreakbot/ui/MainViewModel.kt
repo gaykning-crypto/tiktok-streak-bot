@@ -137,9 +137,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         app.configStore.setFriendEnabled(userId, enabled)
     }
 
+    fun setAllFriendsEnabled(enabled: Boolean) {
+        app.configStore.setAllFriendsEnabled(enabled)
+        app.logStore.append(if (enabled) "Selected all friends." else "Cleared friend selection.")
+    }
+
     fun sendTest(userId: String, name: String) {
         val msg = app.configStore.getConfig().messages.defaultText.ifBlank { "🔥" }
         DispatchForegroundService.startSendTest(app, userId, name, msg)
+    }
+
+    fun sendGroupTest() {
+        val count = app.configStore.getConfig().friends.values.count { it.enabled }
+        if (count == 0) {
+            app.logStore.append("[GROUP TEST] Select at least one friend in FRIENDS first.")
+            return
+        }
+        DispatchForegroundService.startSendGroupTest(app)
     }
 
     fun clearLogs() {
