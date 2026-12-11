@@ -41,6 +41,24 @@ class DomScriptParserTest {
     }
 
     @Test
+    fun generatesStableUnicodeFallbackIdsForThaiNicknamesWithoutDataConvId() {
+        val rawJson = """
+            [
+              {"id":"","name":"สมชาย","preview":"hi","rawText":"สมชาย hi"},
+              {"id":"","name":"มานะ 99","preview":"🔥","rawText":"มานะ 99 🔥"}
+            ]
+        """.trimIndent()
+
+        val result = DomScriptParser.parseConversationsJson(JSONObject.quote(rawJson))
+
+        assertEquals(2, result.size)
+        assertEquals("chat_สมชาย", result[0].id)
+        assertEquals("สมชาย", result[0].name)
+        assertEquals("chat_มานะ_99", result[1].id)
+        assertEquals("มานะ 99", result[1].name)
+    }
+
+    @Test
     fun parsesSelectTypeAndClearResultsSafely() {
         assertTrue(DomScriptParser.parseSelectResult(JSONObject.quote("""{"found":true}""")))
         assertFalse(DomScriptParser.parseSelectResult("null"))

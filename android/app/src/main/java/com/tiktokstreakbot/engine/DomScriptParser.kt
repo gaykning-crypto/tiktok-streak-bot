@@ -92,7 +92,7 @@ object DomScriptParser {
             val convId = if (attrId.isNotEmpty()) {
                 attrId
             } else {
-                val slug = name.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_')
+                val slug = name.lowercase().replace(Regex("[^\\p{L}\\p{N}]+"), "_").trim('_')
                 if (slug.isNotEmpty()) "chat_$slug" else "contact_$i"
             }
 

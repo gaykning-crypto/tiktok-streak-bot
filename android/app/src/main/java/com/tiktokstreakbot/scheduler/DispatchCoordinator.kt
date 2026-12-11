@@ -9,6 +9,7 @@ import com.tiktokstreakbot.engine.StreakEngine
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.time.LocalTime
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.atomic.AtomicBoolean
@@ -54,6 +55,13 @@ class DispatchCoordinator(
         }
         _isRunning.value = true
         try {
+            val cfg = configStore.getConfig()
+            if (!force && !cfg.schedule.enabled) {
+                logStore.append("Schedule paused — skipping $triggerSource run.")
+                alarmScheduler.cancelRetry()
+                return DispatchResult()
+            }
+
             val today = clock().toLocalDate().format(DateTimeFormatter.ISO_LOCAL_DATE)
             logStore.append("Starting streak dispatch ($triggerSource${if (retryAttempt > 0) " retry #$retryAttempt" else ""})...")
 
@@ -77,13 +85,17 @@ class DispatchCoordinator(
                 return result
             }
 
-            if (triggerSource == "rollover" || triggerSource == "boot_catchup") {
-                if (!configStore.hasPendingStreaksToday(today)) {
+            val stillPending = configStore.hasPendingStreaksToday(today)
+            val rolloverTime = RolloverCalculator.parseTimeOrDefault(
+                configStore.getConfig().schedule.rolloverTime,
+                LocalTime.MIDNIGHT
+            )
+            if (!stillPending && !clock().toLocalTime().isBefore(rolloverTime)) {
+                if (configStore.getConfig().schedule.lastRolloverDoneDay != today) {
                     configStore.setLastRolloverDoneDay(today)
                 }
             }
 
-            val stillPending = configStore.hasPendingStreaksToday(today)
             if ((result.networkError || stillPending) && !force) {
                 handleRetry(retryAttempt, force = false)
             } else {
@@ -95,9 +107,15 @@ class DispatchCoordinator(
 
             return result
         } finally {
-            alarmScheduler.rescheduleAll(configStore.getConfig())
-            runningGuard.set(false)
-            _isRunning.value = false
+            try {
+                runCatching { alarmScheduler.rescheduleAll(configStore.getConfig()) }
+                    .onFailure { e ->
+                        logStore.append("✗ Failed to reschedule alarms: ${e.message ?: e::class.java.simpleName}")
+                    }
+            } finally {
+                runningGuard.set(false)
+                _isRunning.value = false
+            }
         }
     }
 

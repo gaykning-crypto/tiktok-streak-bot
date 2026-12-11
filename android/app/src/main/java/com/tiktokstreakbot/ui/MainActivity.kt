@@ -1,7 +1,11 @@
 package com.tiktokstreakbot.ui
 
 import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
@@ -12,6 +16,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.core.app.ActivityCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -39,6 +44,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -96,6 +102,7 @@ private fun MainScreen(vm: MainViewModel) {
     val saveFeedback by vm.saveFeedback.collectAsState()
 
     var activeTab by remember { mutableIntStateOf(0) } // 0 = ACTIVITY LOG default
+    var notifRequestedOnce by remember { mutableStateOf(false) }
 
     val loginLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -106,6 +113,7 @@ private fun MainScreen(vm: MainViewModel) {
     val notifLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) {
+        notifRequestedOnce = true
         vm.refreshPermissions()
     }
 
@@ -243,7 +251,28 @@ private fun MainScreen(vm: MainViewModel) {
                 }
                 if (!perms.notificationsAllowed && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     PermissionRow("Notifications") {
-                        notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        val activity = context.findActivity()
+                        val permanentlyDenied = notifRequestedOnce &&
+                            activity != null &&
+                            !ActivityCompat.shouldShowRequestPermissionRationale(
+                                activity,
+                                Manifest.permission.POST_NOTIFICATIONS
+                            )
+                        if (permanentlyDenied) {
+                            runCatching {
+                                context.startActivity(PermissionHelper.notificationSettingsIntent(context))
+                            }.onFailure {
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                            data = Uri.parse("package:${context.packageName}")
+                                        }
+                                    )
+                                }
+                            }
+                        } else {
+                            notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        }
                     }
                 }
             }
@@ -338,4 +367,10 @@ private fun PermissionRow(label: String, onGrant: () -> Unit) {
             Text("ALLOW", color = MonoColors.TextWhite, fontSize = 11.sp)
         }
     }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }

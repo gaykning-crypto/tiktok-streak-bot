@@ -212,4 +212,25 @@ class ConfigStoreTest {
         assertFalse(reloaded.autoSendOnBoot)
         assertEquals("2026-12-11", reloaded.lastRolloverDoneDay)
     }
+
+    @Test
+    fun clampsNegativeStreakCountOnLoad() {
+        val file = File(tempFolder.root, "config.json")
+        file.writeText(
+            """
+            {
+              "version": "1.0.0",
+              "friends": {
+                "selected": {
+                  "u1": { "name": "Alice", "enabled": true, "last_sent": null, "streak_count": -7 }
+                }
+              }
+            }
+            """.trimIndent(),
+            Charsets.UTF_8
+        )
+
+        val loaded = ConfigStore(file).getConfig().friends["u1"]
+        assertEquals(0, loaded?.streakCount)
+    }
 }

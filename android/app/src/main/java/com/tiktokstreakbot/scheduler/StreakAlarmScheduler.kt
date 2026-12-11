@@ -15,7 +15,11 @@ class StreakAlarmScheduler(private val context: Context) : AlarmSchedulerPort {
     override fun rescheduleAll(config: AppConfig) {
         cancelPending(REQ_DAILY_SCHEDULE)
         cancelPending(REQ_ROLLOVER)
-        if (!config.schedule.enabled) return
+        if (!config.schedule.enabled) {
+            cancelPending(REQ_RETRY)
+            cancelPending(REQ_BOOT_CATCHUP)
+            return
+        }
 
         val now = ZonedDateTime.now()
         val dailyAt = RolloverCalculator.nextTriggerMillis(config.schedule.time, now)

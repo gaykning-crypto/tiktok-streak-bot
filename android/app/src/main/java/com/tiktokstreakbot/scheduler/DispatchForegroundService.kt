@@ -99,6 +99,13 @@ class DispatchForegroundService : Service() {
         return START_NOT_STICKY
     }
 
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        val app = application as? TikTokStreakApp
+        app?.logStore?.append("✗ Android foreground service timeout reached; stopping cleanly.")
+        serviceScope.cancel()
+        stopSelf(startId)
+    }
+
     override fun onDestroy() {
         serviceScope.cancel()
         super.onDestroy()

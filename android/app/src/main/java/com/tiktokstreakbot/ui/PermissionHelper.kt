@@ -68,4 +68,10 @@ object PermissionHelper {
             }
         }
     }
+
+    fun notificationSettingsIntent(context: Context): Intent {
+        return Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+            putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+        }
+    }
 }

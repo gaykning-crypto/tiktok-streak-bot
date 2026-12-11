@@ -234,7 +234,7 @@ class ConfigStore(private val configFile: File) {
                 name = rawName.trim(),
                 enabled = item.optBoolean("enabled", false),
                 lastSent = item.optNullableString("last_sent"),
-                streakCount = item.optInt("streak_count", 0)
+                streakCount = item.optInt("streak_count", 0).coerceAtLeast(0)
             )
         }
 

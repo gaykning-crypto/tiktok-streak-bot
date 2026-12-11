@@ -45,8 +45,25 @@ jobs:
         id: keystore
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            missing=""
+            if [ -z "$ANDROID_KEYSTORE_PASSWORD" ]; then
+              missing="$missing ANDROID_KEYSTORE_PASSWORD"
+            fi
+            if [ -z "$ANDROID_KEY_ALIAS" ]; then
+              missing="$missing ANDROID_KEY_ALIAS"
+            fi
+            if [ -z "$ANDROID_KEY_PASSWORD" ]; then
+              missing="$missing ANDROID_KEY_PASSWORD"
+            fi
+            if [ -n "$missing" ]; then
+              echo "::error::ANDROID_KEYSTORE_BASE64 is set, but required signing secret(s) are missing:$missing"
+              exit 1
+            fi
             echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "${{ runner.temp }}/release.jks"
             echo "has_keystore=true" >> "$GITHUB_OUTPUT"
             echo "keystore_path=${{ runner.temp }}/release.jks" >> "$GITHUB_OUTPUT"
