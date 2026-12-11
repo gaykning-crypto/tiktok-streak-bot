@@ -8,3 +8,13 @@ dist/
 .superpowers/
 session_secret.txt
 storage_state.json
+
+# Android
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/.idea/
+*.keystore
+*.jks
+
