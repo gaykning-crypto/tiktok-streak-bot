@@ -28,6 +28,7 @@ import java.io.File
 import java.time.LocalDate
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
+import java.util.concurrent.atomic.AtomicBoolean
 
 sealed class UpdateUiState {
     data object Idle : UpdateUiState()
@@ -64,6 +65,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _updateState = MutableStateFlow<UpdateUiState>(UpdateUiState.Idle)
     val updateState: StateFlow<UpdateUiState> = _updateState.asStateFlow()
+    private val updateCheckInFlight = AtomicBoolean(false)
 
     val appVersion: String = BuildConfig.VERSION_NAME
 
@@ -186,23 +188,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun checkForUpdates(manual: Boolean = true) {
-        if (_updateState.value is UpdateUiState.Downloading || _updateState.value is UpdateUiState.Checking) {
-            return
-        }
+        if (_updateState.value is UpdateUiState.Downloading) return
+        if (!updateCheckInFlight.compareAndSet(false, true)) return
+
+        val previousState = _updateState.value
         if (manual) {
-            _updateState.value = UpdateUiState.Checking
+            if (previousState !is UpdateUiState.Available) {
+                _updateState.value = UpdateUiState.Checking
+            }
             app.logStore.append("Checking GitHub Releases for updates (current v$appVersion)...")
         }
         viewModelScope.launch {
-            val found = withContext(Dispatchers.IO) {
-                UpdateChecker.checkForUpdate(currentVersion = appVersion)
-            }
-            if (found != null) {
-                _updateState.value = UpdateUiState.Available(found)
-                app.logStore.append("Update available: v${found.version} (current v$appVersion).")
-            } else if (manual) {
-                _updateState.value = UpdateUiState.UpToDate
-                app.logStore.append("Up to date (v$appVersion) or GitHub Releases unreachable.")
+            try {
+                val found = withContext(Dispatchers.IO) {
+                    UpdateChecker.checkForUpdate(currentVersion = appVersion)
+                }
+                if (_updateState.value is UpdateUiState.Downloading) return@launch
+                if (found != null) {
+                    _updateState.value = UpdateUiState.Available(found)
+                    app.logStore.append("Update available: v${found.version} (current v$appVersion).")
+                } else if (manual) {
+                    if (previousState is UpdateUiState.Available) {
+                        _updateState.value = previousState
+                        app.logStore.append("Could not reach GitHub Releases; keeping v${previousState.info.version} update ready.")
+                    } else {
+                        _updateState.value = UpdateUiState.UpToDate
+                        app.logStore.append("Up to date (v$appVersion) or GitHub Releases unreachable.")
+                    }
+                }
+            } finally {
+                updateCheckInFlight.set(false)
             }
         }
     }

@@ -1,7 +1,5 @@
 """Monochrome Utilitarian UI Console for TikTok Streak Automator."""
-import os
 import queue
-import sys
 import threading
 import time
 from datetime import datetime
@@ -961,9 +959,14 @@ class MonochromeApp(ctk.CTk):
 
     def _trigger_update_check_silent(self):
         self._pending_update_check_id = None
+        if self._is_updating:
+            return
         threading.Thread(target=self._run_update_check, args=(False,), daemon=True).start()
 
     def _trigger_update_check_manual(self):
+        if self._is_updating:
+            self.log("Update download is already in progress.")
+            return
         self.log(f"Checking GitHub Releases for updates (current v{APP_VERSION})...")
         threading.Thread(target=self._run_update_check, args=(True,), daemon=True).start()
 
@@ -977,7 +980,7 @@ class MonochromeApp(ctk.CTk):
 
     def _show_update_banner(self, info: UpdateInfo):
         try:
-            if not self.winfo_exists():
+            if not self.winfo_exists() or self._is_updating:
                 return
             self._available_update = info
             self.update_banner_label.configure(
@@ -991,6 +994,8 @@ class MonochromeApp(ctk.CTk):
             pass
 
     def _dismiss_update_banner(self):
+        if self._is_updating:
+            return
         try:
             if self._update_banner_visible:
                 self.update_banner.pack_forget()
@@ -1000,6 +1005,9 @@ class MonochromeApp(ctk.CTk):
 
     def _trigger_apply_update(self):
         if self._is_updating or self._available_update is None:
+            return
+        if self._is_busy:
+            self.log("An operation is currently running. Please wait for it to finish before updating.")
             return
         self._is_updating = True
         info = self._available_update
@@ -1033,13 +1041,16 @@ class MonochromeApp(ctk.CTk):
             self._is_updating = False
 
     def _finish_restart_for_update(self):
+        """Exit Tk mainloop cleanly so main.py's finally block tears down tray & lock socket."""
         try:
             self.scheduler.stop()
+        except Exception:
+            pass
+        try:
+            self.quit()
         except Exception:
             pass
         try:
             self.destroy()
         except Exception:
             pass
-        if getattr(sys, "frozen", False):
-            os._exit(0)

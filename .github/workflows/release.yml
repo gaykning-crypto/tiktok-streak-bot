@@ -123,6 +123,17 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt pyinstaller
 
+      - name: Stamp Windows APP_VERSION from tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $ver = "${{ github.ref_name }}".TrimStart('v', 'V')
+          $path = "tiktok_bot/version.py"
+          $content = Get-Content -Raw $path
+          $updated = $content -replace 'APP_VERSION\s*=\s*"[^"]+"', "APP_VERSION = `"$ver`""
+          Set-Content -Path $path -Value $updated -Encoding UTF8 -NoNewline
+          Write-Output "Stamped Windows APP_VERSION = $ver"
+
       - name: Run Python test suite
         run: python -m pytest tests/ -v
 

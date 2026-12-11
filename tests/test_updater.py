@@ -29,6 +29,7 @@ def test_parse_and_compare_versions():
     assert parse_version("v1.2.0") == (1, 2, 0)
     assert parse_version("1.10.3") == (1, 10, 3)
     assert parse_version("V2.0") == (2, 0)
+    assert parse_version("1.²") is None
     assert parse_version("invalid") is None
     assert parse_version("") is None
 
@@ -49,7 +50,7 @@ def test_trusted_download_url_allowlist():
     assert is_trusted_download_url(
         "https://release-assets.githubusercontent.com/github-production-release-asset/12345"
     ) is True
-    # Reject non-HTTPS, wrong repo on github.com, or attacker domain
+    # Reject non-HTTPS, wrong repo on github.com, path traversal, or attacker domain
     assert is_trusted_download_url(
         "http://github.com/gaykning-crypto/tiktok-streak-bot/releases/download/v1.2.0/a.zip"
     ) is False
@@ -57,8 +58,21 @@ def test_trusted_download_url_allowlist():
         "https://github.com/evil-user/evil-repo/releases/download/v1.2.0/a.zip"
     ) is False
     assert is_trusted_download_url(
+        "https://github.com/gaykning-crypto/tiktok-streak-bot/../other-user/other-repo/releases/download/v1.2.0/a.zip"
+    ) is False
+    assert is_trusted_download_url(
         "https://evil.example.com/TikTokStreakBot-windows.zip"
     ) is False
+
+
+def test_trusted_redirect_handler_blocks_untrusted_redirect():
+    from tiktok_bot.updater import _TrustedRedirectHandler
+    handler = _TrustedRedirectHandler()
+    dummy_req = MagicMock()
+    with pytest.raises(ValueError, match="Blocked redirect"):
+        handler.redirect_request(
+            dummy_req, None, 302, "Found", {}, "https://evil.example.com/payload.zip"
+        )
 
 
 def test_parse_release_payload_filters_draft_prerelease_and_older():
@@ -199,10 +213,12 @@ def test_download_and_apply_frozen_stages_and_spawns_helper(tmp_path, monkeypatc
     assert result == "restarting"
     assert 100 in progress_vals
     assert len(spawned) == 1
-    cmd = spawned[0][0]
+    cmd, kwargs = spawned[0]
     bat_path = Path(cmd[-1])
     assert bat_path.exists()
-    bat_content = bat_path.read_text(encoding="utf-8")
+    bat_content = bat_path.read_text(encoding="ascii")
     assert "robocopy" in bat_content
-    assert str(app_dir) in bat_content
-    assert "TikTokStreakBot.exe" in bat_content
+    assert "if errorlevel 8" in bat_content
+    assert "TikTokStreakBot.exe" not in bat_content  # passed via UTF-16 env, not hardcoded in .bat
+    assert kwargs["env"]["DST_DIR"] == str(app_dir)
+    assert kwargs["env"]["EXE_NAME"] == "TikTokStreakBot.exe"

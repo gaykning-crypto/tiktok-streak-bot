@@ -13,7 +13,7 @@ android {
         .removePrefix("v")
         .removePrefix("V")
         .ifEmpty { "1.2.0" }
-    val versionParts = rawVersionName.split(".").mapNotNull { it.toIntOrNull() }
+    val versionParts = rawVersionName.substringBefore("-").split(".").mapNotNull { it.toIntOrNull() }
     val computedVersionCode = if (versionParts.isNotEmpty()) {
         val major = versionParts.getOrElse(0) { 1 }
         val minor = versionParts.getOrElse(1) { 0 }

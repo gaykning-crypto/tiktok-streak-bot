@@ -2,6 +2,8 @@
 from dataclasses import dataclass
 import json
 import os
+import posixpath
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -42,7 +44,7 @@ def parse_version(raw: str) -> Optional[Tuple[int, ...]]:
     parts = cleaned.split(".")
     nums = []
     for part in parts:
-        if not part.isdigit():
+        if not (part.isascii() and part.isdigit()):
             return None
         nums.append(int(part))
     return tuple(nums)
@@ -61,7 +63,7 @@ def is_newer_version(current: str, latest: str) -> bool:
 
 
 def is_trusted_download_url(url: str) -> bool:
-    """Allow only HTTPS URLs from this repo on github.com or GitHub's release asset CDNs."""
+    """Allow only HTTPS URLs from this repo's releases on github.com or GitHub's release asset CDNs."""
     if not isinstance(url, str) or not url.strip():
         return False
     parsed = urllib.parse.urlparse(url.strip())
@@ -71,8 +73,12 @@ def is_trusted_download_url(url: str) -> bool:
     if host in TRUSTED_ASSET_HOSTS:
         return True
     if host == "github.com":
-        repo_prefix = f"/{GITHUB_REPO.lower()}/"
-        return parsed.path.lower().startswith(repo_prefix)
+        raw_path = urllib.parse.unquote(parsed.path)
+        if ".." in raw_path.split("/"):
+            return False
+        norm_path = posixpath.normpath(raw_path).lower()
+        repo_releases_prefix = f"/{GITHUB_REPO.lower()}/releases/"
+        return norm_path.startswith(repo_releases_prefix)
     return False
 
 
@@ -188,7 +194,7 @@ def safe_extract_zip(zip_path: Path, dest_dir: Path) -> Path:
     with zipfile.ZipFile(zip_path, "r") as zf:
         for member in zf.infolist():
             target_path = (dest_root / member.filename).resolve()
-            if not str(target_path).startswith(str(dest_root) + os.sep) and target_path != dest_root:
+            if not target_path.is_relative_to(dest_root):
                 raise ValueError(f"Unsafe zip entry detected: {member.filename}")
         zf.extractall(dest_root)
     return dest_root
@@ -227,46 +233,59 @@ def download_and_apply_windows_update(
         raise ValueError(f"Untrusted update URL: {update.download_url}")
 
     install_dir = Path(sys.executable).resolve().parent
-    exe_name = Path(sys.executable).name
+    exe_name = "TikTokStreakBot.exe"
     stage_root = Path(tempfile.mkdtemp(prefix="tiktok_streak_update_"))
     zip_path = stage_root / WINDOWS_ASSET_NAME
     extract_dir = stage_root / "extracted"
 
-    download_file(update.download_url, zip_path, progress_cb=progress_cb)
-    safe_extract_zip(zip_path, extract_dir)
+    try:
+        download_file(update.download_url, zip_path, progress_cb=progress_cb)
+        safe_extract_zip(zip_path, extract_dir)
 
-    bundle_dir = find_extracted_bundle_dir(extract_dir)
-    if bundle_dir is None:
-        raise RuntimeError("Downloaded archive does not contain TikTokStreakBot.exe")
+        bundle_dir = find_extracted_bundle_dir(extract_dir)
+        if bundle_dir is None:
+            raise RuntimeError("Downloaded archive does not contain TikTokStreakBot.exe")
 
-    pid = os.getpid()
-    bat_path = stage_root / "apply_update.bat"
-    bat_content = "\r\n".join([
-        "@echo off",
-        "setlocal",
-        f'set "TARGET_PID={pid}"',
-        f'set "SRC_DIR={bundle_dir}"',
-        f'set "DST_DIR={install_dir}"',
-        f'set "EXE_NAME={exe_name}"',
-        f'set "STAGE_ROOT={stage_root}"',
-        ":waitloop",
-        'tasklist /FI "PID eq %TARGET_PID%" 2>NUL | find /I "%TARGET_PID%" >NUL',
-        "if not errorlevel 1 (",
-        "    timeout /t 1 /nobreak >NUL",
-        "    goto waitloop",
-        ")",
-        'robocopy "%SRC_DIR%" "%DST_DIR%" /E /IS /IT /NFL /NDL /NJH /NJS /R:3 /W:2 >NUL',
-        'start "" "%DST_DIR%\\%EXE_NAME%"',
-        'rmdir /S /Q "%STAGE_ROOT%" >NUL 2>&1',
-        "exit /b 0",
-        "",
-    ])
-    bat_path.write_text(bat_content, encoding="utf-8")
+        pid = os.getpid()
+        bat_path = stage_root / "apply_update.bat"
+        # Values are passed via process environment (UTF-16LE on Windows) to prevent OEM codepage
+        # garbling and `%` / special-character batch expansion bugs.
+        bat_content = "\r\n".join([
+            "@echo off",
+            "setlocal",
+            ":waitloop",
+            'tasklist /FI "PID eq %TARGET_PID%" 2>NUL | find /I "%TARGET_PID%" >NUL',
+            "if not errorlevel 1 (",
+            "    ping -n 2 127.0.0.1 >NUL",
+            "    goto waitloop",
+            ")",
+            'robocopy "%SRC_DIR%" "%DST_DIR%" /E /IS /IT /NFL /NDL /NJH /NJS /R:3 /W:2 >NUL',
+            "if errorlevel 8 (",
+            '    start "" "%DST_DIR%\\%EXE_NAME%"',
+            "    exit /b 1",
+            ")",
+            'start "" "%DST_DIR%\\%EXE_NAME%"',
+            '(goto) 2>NUL & rmdir /S /Q "%STAGE_ROOT%"',
+            "",
+        ])
+        bat_path.write_text(bat_content, encoding="ascii")
 
-    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
-    subprocess.Popen(
-        ["cmd.exe", "/c", str(bat_path)],
-        close_fds=True,
-        creationflags=creationflags,
-    )
-    return "restarting"
+        env = os.environ.copy()
+        env["TARGET_PID"] = str(pid)
+        env["SRC_DIR"] = str(bundle_dir)
+        env["DST_DIR"] = str(install_dir)
+        env["EXE_NAME"] = exe_name
+        env["STAGE_ROOT"] = str(stage_root)
+
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
+        subprocess.Popen(
+            ["cmd.exe", "/c", str(bat_path)],
+            cwd=tempfile.gettempdir(),
+            env=env,
+            close_fds=True,
+            creationflags=creationflags,
+        )
+        return "restarting"
+    except Exception:
+        shutil.rmtree(stage_root, ignore_errors=True)
+        raise

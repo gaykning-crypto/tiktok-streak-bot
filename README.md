@@ -15,6 +15,7 @@ Keep your TikTok DM streaks alive automatically — **100% locally** on **Window
 - **Zero Duplicate Sends:** Tracks who already received a streak today so friends are never spammed.
 - **Flexible Message Modes:** Send a fixed message (`🔥`), pick randomly from a custom pool, or rotate sequentially each day.
 - **Activity-First Monochrome UI:** Opens straight to your live **Activity Log** with a `TODAY: X / Y SENT` counter, real-time synced green/red status dot, and per-friend **TEST** button.
+- **In-App Auto-Updater:** Checks GitHub Releases automatically on startup and lets you update in one click (auto-restarts on Windows; downloads & launches Android's installer on mobile).
 - **Private by Design:** Your TikTok session cookies, friend list, and logs stay strictly on your own device.
 
 ---

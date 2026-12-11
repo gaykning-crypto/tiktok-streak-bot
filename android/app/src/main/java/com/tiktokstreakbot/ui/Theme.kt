@@ -19,6 +19,7 @@ object MonoColors {
     val StatusRedPulse = Color(0xFFFCA5A5)
     val WarningBg = Color(0xFF2A1F12)
     val WarningBorder = Color(0xFF78350F)
+    val UpdateBannerBg = Color(0xFF132318)
 }
 
 private val MonochromeScheme = darkColorScheme(

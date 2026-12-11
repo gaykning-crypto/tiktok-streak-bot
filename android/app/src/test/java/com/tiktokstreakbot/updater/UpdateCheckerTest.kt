@@ -51,6 +51,11 @@ class UpdateCheckerTest {
             )
         )
         assertFalse(
+            UpdateChecker.isTrustedDownloadUrl(
+                "https://github.com/gaykning-crypto/tiktok-streak-bot/../other-user/other-repo/releases/download/v1.2.0/TikTokStreakBot-android.apk"
+            )
+        )
+        assertFalse(
             UpdateChecker.isTrustedDownloadUrl("https://evil.example.com/TikTokStreakBot-android.apk")
         )
     }
@@ -99,6 +104,22 @@ class UpdateCheckerTest {
             "https://evil.example.com/TikTokStreakBot-android.apk"
         )
         assertNull(UpdateChecker.parseLatestReleaseJson(evilAssetJson, "1.0.0"))
+
+        // Missing APK asset returns null
+        val windowsOnlyJson = """
+            {
+              "tag_name": "v1.3.0",
+              "draft": false,
+              "prerelease": false,
+              "assets": [
+                {
+                  "name": "TikTokStreakBot-windows.zip",
+                  "browser_download_url": "https://github.com/gaykning-crypto/tiktok-streak-bot/releases/download/v1.3.0/TikTokStreakBot-windows.zip"
+                }
+              ]
+            }
+        """.trimIndent()
+        assertNull(UpdateChecker.parseLatestReleaseJson(windowsOnlyJson, "1.0.0"))
 
         // JSON null fields handled safely
         val nullFieldsJson = """{"tag_name":null,"draft":false,"prerelease":false,"assets":null}"""

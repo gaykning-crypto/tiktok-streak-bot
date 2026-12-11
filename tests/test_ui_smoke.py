@@ -380,6 +380,37 @@ def test_monochrome_app_instantiation_and_features(tmp_path, monkeypatch):
         app._trigger_disconnect()
         assert app._pending_rollover_retry_id is None
 
+        # 14. In-app update banner lifecycle, busy guard, and dismiss guard
+        from tiktok_bot.updater import UpdateInfo
+        fake_update = UpdateInfo(
+            version="9.9.9",
+            tag_name="v9.9.9",
+            download_url="https://github.com/gaykning-crypto/tiktok-streak-bot/releases/download/v9.9.9/TikTokStreakBot-windows.zip",
+            html_url="https://github.com/gaykning-crypto/tiktok-streak-bot/releases/tag/v9.9.9",
+        )
+        monkeypatch.setattr("tiktok_bot.ui.check_for_update", lambda current_version="": fake_update)
+        assert hasattr(app, "check_update_btn")
+        assert app._update_banner_visible is False
+        app._run_update_check(manual=True)
+        app._poll_ui_queue()
+        assert app._update_banner_visible is True
+        assert "v9.9.9" in app.update_banner_label.cget("text")
+
+        # Cannot dismiss while updating
+        app._is_updating = True
+        app._dismiss_update_banner()
+        assert app._update_banner_visible is True
+        app._is_updating = False
+
+        # Refuses to apply update while engine is busy
+        app._is_busy = True
+        app._trigger_apply_update()
+        assert app._is_updating is False
+        app._is_busy = False
+
+        app._dismiss_update_banner()
+        assert app._update_banner_visible is False
+
     finally:
         app.withdraw()
         app.destroy()
@@ -408,50 +439,6 @@ def test_boot_before_rollover_time_leaves_done_day_unset(tmp_path, monkeypatch):
     app = MonochromeApp(mock_config, mock_engine, mock_scheduler)
     try:
         assert app._rollover_done_day is None
-    finally:
-        app.withdraw()
-        app.destroy()
-
-
-def test_update_banner_lifecycle_and_manual_check(tmp_path, monkeypatch):
-    from tiktok_bot.updater import UpdateInfo
-
-    monkeypatch.setattr("tiktok_bot.ui.get_log_path", lambda: tmp_path / "app.log")
-    fake_update = UpdateInfo(
-        version="9.9.9",
-        tag_name="v9.9.9",
-        download_url="https://github.com/gaykning-crypto/tiktok-streak-bot/releases/download/v9.9.9/TikTokStreakBot-windows.zip",
-        html_url="https://github.com/gaykning-crypto/tiktok-streak-bot/releases/tag/v9.9.9",
-    )
-    monkeypatch.setattr("tiktok_bot.ui.check_for_update", lambda current_version="": fake_update)
-
-    mock_config = MagicMock(spec=ConfigManager)
-    mock_config.get_schedule_time.return_value = "23:00"
-    mock_config.get_rollover_time.return_value = "00:00"
-    mock_config.get_auto_send_on_startup.return_value = True
-    mock_config.get_message_mode.return_value = "default"
-    mock_config.get_custom_pool.return_value = ["🔥"]
-    mock_config.get_friend_targets.return_value = {}
-
-    mock_engine = MagicMock(spec=TikTokEngine)
-    mock_engine.is_authenticated.return_value = True
-    mock_scheduler = MagicMock(spec=SchedulerEngine)
-    mock_scheduler.get_seconds_until_next_run.return_value = 3600
-
-    from tiktok_bot.ui import MonochromeApp
-    app = MonochromeApp(mock_config, mock_engine, mock_scheduler)
-    try:
-        assert hasattr(app, "check_update_btn")
-        assert app._update_banner_visible is False
-        assert app._pending_update_check_id is not None
-
-        app._run_update_check(manual=True)
-        app._poll_ui_queue()
-        assert app._update_banner_visible is True
-        assert "v9.9.9" in app.update_banner_label.cget("text")
-
-        app._dismiss_update_banner()
-        assert app._update_banner_visible is False
     finally:
         app.withdraw()
         app.destroy()

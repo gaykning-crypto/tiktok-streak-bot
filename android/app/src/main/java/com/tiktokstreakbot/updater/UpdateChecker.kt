@@ -58,8 +58,10 @@ object UpdateChecker {
         val host = uri.host?.lowercase() ?: return false
         if (host in TRUSTED_ASSET_HOSTS) return true
         if (host == "github.com") {
-            val path = uri.path?.lowercase() ?: return false
-            return path.startsWith("/${GITHUB_REPO.lowercase()}/")
+            val rawPath = uri.rawPath ?: return false
+            if (rawPath.contains("..") || (uri.path ?: "").contains("..")) return false
+            val normPath = uri.normalize().path?.lowercase() ?: return false
+            return normPath.startsWith("/${GITHUB_REPO.lowercase()}/releases/")
         }
         return false
     }
@@ -164,7 +166,8 @@ object UpdateChecker {
                         val buffer = ByteArray(16 * 1024)
                         while (true) {
                             val read = input.read(buffer)
-                            if (read <= 0) break
+                            if (read < 0) break
+                            if (read == 0) continue
                             output.write(buffer, 0, read)
                             downloaded += read
                             if (totalBytes > 0L) {
