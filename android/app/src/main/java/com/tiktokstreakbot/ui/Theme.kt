@@ -28,6 +28,9 @@ private val MonochromeScheme = darkColorScheme(
     onBackground = MonoColors.TextWhite,
     surface = MonoColors.PanelBg,
     onSurface = MonoColors.TextWhite,
+    surfaceVariant = MonoColors.ActiveBg,
+    onSurfaceVariant = MonoColors.TextMuted,
+    surfaceContainerHighest = MonoColors.ActiveBg,
     outline = MonoColors.Border
 )
 

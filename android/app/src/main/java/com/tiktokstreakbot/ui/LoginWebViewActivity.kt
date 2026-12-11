@@ -7,6 +7,7 @@ import android.os.Bundle
 import android.os.Message
 import android.view.Gravity
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebView
@@ -133,6 +134,8 @@ class LoginWebViewActivity : ComponentActivity() {
                     settings.databaseEnabled = true
                     settings.javaScriptCanOpenWindowsAutomatically = true
                     settings.userAgentString = TikTokDomScripts.DESKTOP_USER_AGENT
+                    isFocusable = true
+                    isFocusableInTouchMode = true
                     cm.setAcceptCookie(true)
                     cm.setAcceptThirdPartyCookies(this, true)
                     webViewClient = WebViewClient()
@@ -157,6 +160,11 @@ class LoginWebViewActivity : ComponentActivity() {
                         runCatching { popup.destroy() }
                     }
                     .show()
+                dialogRef.window?.clearFlags(
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                        WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM
+                )
+                popup.requestFocus()
                 popupDialog = dialogRef
 
                 transport.webView = popup

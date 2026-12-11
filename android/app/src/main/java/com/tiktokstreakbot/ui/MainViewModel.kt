@@ -11,6 +11,7 @@ import com.tiktokstreakbot.data.LogEntry
 import com.tiktokstreakbot.data.MessageMode
 import com.tiktokstreakbot.scheduler.DispatchForegroundService
 import com.tiktokstreakbot.scheduler.RolloverCalculator
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -52,13 +53,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun startCountdownLoop() {
         viewModelScope.launch {
             while (true) {
-                runCatching {
+                try {
                     val now = ZonedDateTime.now()
                     _todayDate.value = now.toLocalDate().format(DateTimeFormatter.ISO_LOCAL_DATE)
                     _countdown.value = RolloverCalculator.nextCountdownLabel(
                         app.configStore.getConfig(),
                         now
                     )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
                 }
                 delay(1000L)
             }
@@ -68,10 +72,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun startAuthSyncLoop() {
         viewModelScope.launch {
             while (true) {
-                runCatching {
+                try {
                     app.sessionStore.refreshAuthState()
                     _statusPulse.value = true
                     delay(360L)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                } finally {
                     _statusPulse.value = false
                 }
                 delay(2640L)
