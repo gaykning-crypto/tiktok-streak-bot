@@ -46,7 +46,7 @@ object TikTokDomScripts {
 
     val SCRIPT_HAS_CONVERSATION_LIST = """
         (function() {
-            var el = document.querySelector("[data-e2e='dm-new-conversation-item'], [data-e2e='chat-item'], div[class*='DivItemContainer']");
+            var el = document.querySelector("[data-e2e='dm-new-conversation-item'], [data-e2e='chat-item'], [data-e2e='chat-list-item'], [data-e2e*='conversation-item'], div[class*='DivItemWrapper'], div[class*='DivItemContainer'], div[class*='DivChatItem'], div[class*='DivConversationItem'], li[class*='ChatItem']");
             return JSON.stringify({ ready: !!el });
         })();
     """.trimIndent()
@@ -61,21 +61,217 @@ object TikTokDomScripts {
         })();
     """.trimIndent()
 
+    private const val JS_FIND_SCROLL_CONTAINER_FN = """
+        var CHAT_ITEM_SEL = "[data-e2e='dm-new-conversation-item'], [data-e2e='chat-item'], [data-e2e='chat-list-item'], [data-e2e*='conversation-item'], div[class*='DivItemWrapper'], div[class*='DivItemContainer'], div[class*='DivChatItem'], div[class*='DivConversationItem'], li[class*='ChatItem']";
+        function findConversationScrollList() {
+            var explicit = document.querySelector("[data-e2e='dm-new-conversation-list']") ||
+                           document.querySelector("[data-e2e='chat-list']") ||
+                           document.querySelector("div[class*='DivChatList']") ||
+                           document.querySelector("div[class*='DivConversationList']");
+            if (explicit && explicit.scrollHeight > explicit.clientHeight + 4) {
+                return explicit;
+            }
+            var firstItem = document.querySelector(CHAT_ITEM_SEL);
+            var cur = firstItem ? firstItem.parentElement : null;
+            while (cur && cur !== document.body && cur !== document.documentElement) {
+                var style = window.getComputedStyle ? window.getComputedStyle(cur) : null;
+                var overflowY = style ? (style.overflowY || '') : '';
+                if ((cur.scrollHeight > cur.clientHeight + 8) &&
+                    (overflowY === 'auto' || overflowY === 'scroll' || overflowY === 'overlay' || cur.scrollTop > 0)) {
+                    return cur;
+                }
+                cur = cur.parentElement;
+            }
+            return explicit || (firstItem ? firstItem.parentElement : null);
+        }
+    """
+
+    private const val JS_CONVERSATION_HELPERS_FN = """
+        $JS_FIND_SCROLL_CONTAINER_FN
+        var NICK_SELECTORS = [
+            "[data-e2e='dm-new-conversation-nickname'] [class*='SpanNicknameText']",
+            "[data-e2e='dm-new-conversation-nickname']",
+            "[data-e2e='chat-item-name']",
+            "[data-e2e*='nickname']",
+            "[class*='SpanNicknameText']",
+            "[class*='PInfoNickname']",
+            "[class*='Nickname']",
+            "[class*='UserName']"
+        ];
+        var PREVIEW_SELECTORS = [
+            "[data-e2e='conversation-extract']",
+            "[class*='SpanInfoExtract']",
+            "[class*='InfoExtract']",
+            "[class*='MessageExtract']",
+            "[class*='LastMessage']",
+            "[class*='PInfoMessage']"
+        ];
+        function isMetaLine(line) {
+            if (!line) return true;
+            var l = line.trim();
+            if (!l) return true;
+            if (/^\d+\+?$/.test(l)) return true;
+            if (/^(\d{1,2}:\d{2}(\s?[AP]M)?|\d+[smhdw]|just now|yesterday|today|mon|tue|wed|thu|fri|sat|sun|\d{1,2}[\/-]\d{1,2}([\/-]\d{2,4})?)$/i.test(l)) return true;
+            if (l === '·' || l === '•' || l === '...') return true;
+            return false;
+        }
+        function isInsideNav(el) {
+            return !!(el && el.closest && el.closest('header, nav'));
+        }
+        function collectConversationItems() {
+            var rawNodes = Array.prototype.slice.call(document.querySelectorAll(CHAT_ITEM_SEL));
+            var sized = [];
+            for (var i = 0; i < rawNodes.length; i++) {
+                var node = rawNodes[i];
+                if (isInsideNav(node)) continue;
+                var txt = (node.innerText || node.textContent || '').trim();
+                if (!txt) continue;
+                var r = node.getBoundingClientRect ? node.getBoundingClientRect() : null;
+                if (r && (r.width > 0 || r.height > 0)) {
+                    if (r.height < 24 || r.height > 240 || r.width < 80) continue;
+                }
+                sized.push(node);
+            }
+
+            var nonMulti = [];
+            for (var a = 0; a < sized.length; a++) {
+                var outer = sized[a];
+                var innerChildren = [];
+                for (var b = 0; b < sized.length; b++) {
+                    if (a !== b && outer.contains(sized[b])) {
+                        innerChildren.push(sized[b]);
+                    }
+                }
+                var hasSiblingPair = false;
+                for (var x = 0; x < innerChildren.length && !hasSiblingPair; x++) {
+                    for (var y = x + 1; y < innerChildren.length; y++) {
+                        if (!innerChildren[x].contains(innerChildren[y]) && !innerChildren[y].contains(innerChildren[x])) {
+                            hasSiblingPair = true;
+                            break;
+                        }
+                    }
+                }
+                if (!hasSiblingPair) nonMulti.push(outer);
+            }
+
+            var items = [];
+            for (var k = 0; k < nonMulti.length; k++) {
+                var cand = nonMulti[k];
+                var hasAncestor = false;
+                for (var m = 0; m < nonMulti.length; m++) {
+                    if (k !== m && nonMulti[m].contains(cand)) {
+                        hasAncestor = true;
+                        break;
+                    }
+                }
+                if (!hasAncestor) items.push(cand);
+            }
+
+            var containers = [];
+            if (items.length > 0) {
+                var p = items[0].parentElement;
+                for (var depth = 0; depth < 2 && p && p !== document.body && p !== document.documentElement; depth++) {
+                    if (!isInsideNav(p) && p.children && p.children.length >= 2) {
+                        containers.push(p);
+                        break;
+                    }
+                    p = p.parentElement;
+                }
+            }
+            var scrollList = findConversationScrollList();
+            if (scrollList && containers.indexOf(scrollList) === -1 && !isInsideNav(scrollList)) {
+                containers.push(scrollList);
+            }
+
+            for (var ci = 0; ci < containers.length; ci++) {
+                var children = containers[ci].children || [];
+                for (var chIdx = 0; chIdx < children.length; chIdx++) {
+                    var ch = children[chIdx];
+                    if (isInsideNav(ch)) continue;
+                    var overlaps = false;
+                    for (var ex = 0; ex < items.length; ex++) {
+                        if (items[ex] === ch || items[ex].contains(ch) || ch.contains(items[ex])) {
+                            overlaps = true;
+                            break;
+                        }
+                    }
+                    if (overlaps) continue;
+                    var chRect = ch.getBoundingClientRect ? ch.getBoundingClientRect() : null;
+                    if (chRect && (chRect.width > 0 || chRect.height > 0)) {
+                        if (chRect.height < 36 || chRect.height > 180 || chRect.width < 120) continue;
+                    }
+                    var chText = (ch.innerText || ch.textContent || '').trim();
+                    if (!chText) continue;
+                    var hasAvatar = !!ch.querySelector("img, svg, [class*='Avatar'], [class*='avatar']");
+                    var chLines = chText.split(/\r?\n/).map(function(s) { return s.trim(); }).filter(function(s) { return !isMetaLine(s); });
+                    if (hasAvatar || chLines.length >= 2) {
+                        items.push(ch);
+                    }
+                }
+            }
+
+            items.sort(function(elA, elB) {
+                var rA = elA.getBoundingClientRect ? elA.getBoundingClientRect().top : 0;
+                var rB = elB.getBoundingClientRect ? elB.getBoundingClientRect().top : 0;
+                return rA - rB;
+            });
+            return items;
+        }
+        function firstSelectorMatch(root, selectors, skipEl) {
+            for (var s = 0; s < selectors.length; s++) {
+                var el = root.querySelector(selectors[s]);
+                if (!el || el === skipEl) continue;
+                var raw = (el.textContent || el.innerText || '').trim();
+                if (!raw) continue;
+                var parts = raw.split(/\r?\n/).map(function(v) { return v.trim(); }).filter(function(v) { return !isMetaLine(v); });
+                var clean = parts.length > 0 ? parts[0] : raw.split(/\r?\n/)[0].trim();
+                if (clean) return { el: el, text: clean };
+            }
+            return { el: null, text: '' };
+        }
+        function extractRowFields(item) {
+            var nickMatch = firstSelectorMatch(item, NICK_SELECTORS, null);
+            var name = nickMatch.text;
+            var prevMatch = firstSelectorMatch(item, PREVIEW_SELECTORS, nickMatch.el);
+            var preview = prevMatch.text;
+            var rawText = (item.innerText || item.textContent || '').trim();
+            var lines = rawText.split(/\r?\n/).map(function(s) { return s.trim(); }).filter(function(s) { return !isMetaLine(s); });
+            if (!name && lines.length > 0) {
+                for (var li = 0; li < lines.length; li++) {
+                    if (lines[li] !== preview) {
+                        name = lines[li];
+                        break;
+                    }
+                }
+            }
+            if (!preview && lines.length > 1) {
+                for (var pi = 0; pi < lines.length; pi++) {
+                    if (lines[pi] !== name) {
+                        preview = lines[pi];
+                        break;
+                    }
+                }
+            }
+            var convId = item.getAttribute('data-conv-id') || '';
+            if (!convId && item.closest) {
+                var closestIdEl = item.closest('[data-conv-id]');
+                if (closestIdEl) convId = closestIdEl.getAttribute('data-conv-id') || '';
+            }
+            if (!convId) {
+                var nestedIdEl = item.querySelector('[data-conv-id]');
+                if (nestedIdEl) convId = nestedIdEl.getAttribute('data-conv-id') || '';
+            }
+            return { id: convId, name: name, preview: preview, rawText: rawText };
+        }
+    """
+
     val SCRIPT_SCRAPE_CONVERSATIONS = """
         (function() {
-            var items = document.querySelectorAll("[data-e2e='dm-new-conversation-item'], [data-e2e='chat-item']");
-            var nickSel = "[data-e2e='dm-new-conversation-nickname'] [class*='SpanNicknameText'], [data-e2e='dm-new-conversation-nickname'], [class*='SpanNicknameText'], [class*='PInfoNickname'], [data-e2e='chat-item-name']";
-            var previewSel = "[class*='SpanInfoExtract'], [class*='InfoExtract'], [data-e2e='conversation-extract']";
+            $JS_CONVERSATION_HELPERS_FN
+            var items = collectConversationItems();
             var out = [];
             for (var i = 0; i < items.length; i++) {
-                var item = items[i];
-                var nickEl = item.querySelector(nickSel);
-                var name = nickEl ? (nickEl.textContent || nickEl.innerText || '').trim() : '';
-                var prevEl = item.querySelector(previewSel);
-                var preview = (prevEl && prevEl !== nickEl) ? (prevEl.textContent || prevEl.innerText || '').trim() : '';
-                var rawText = (item.innerText || item.textContent || '').trim();
-                var convId = item.getAttribute('data-conv-id') || '';
-                out.push({ id: convId, name: name, preview: preview, rawText: rawText });
+                out.push(extractRowFields(items[i]));
             }
             return JSON.stringify(out);
         })();
@@ -83,26 +279,33 @@ object TikTokDomScripts {
 
     fun scriptScrollConversationList(stepPx: Int = 350): String = """
         (function() {
-            var firstItem = document.querySelector("div[class*='DivItemContainer']");
-            var list = document.querySelector("[data-e2e='dm-new-conversation-list']") ||
-                       document.querySelector("[data-e2e='chat-list']") ||
-                       (firstItem ? firstItem.parentElement : null);
+            $JS_FIND_SCROLL_CONTAINER_FN
+            var list = findConversationScrollList();
             if (list) {
-                list.scrollTop += $stepPx;
+                var before = list.scrollTop;
+                list.scrollTop = before + $stepPx;
+                try { list.dispatchEvent(new Event('scroll', { bubbles: true })); } catch (e) {}
+                var after = list.scrollTop;
+                var maxScroll = Math.max(0, list.scrollHeight - list.clientHeight);
+                var atEnd = (after <= before + 2) || (after >= maxScroll - 4);
+                return JSON.stringify({ scrolled: after > before, scrollTop: after, maxScroll: maxScroll, atEnd: atEnd });
             } else {
+                var beforeY = window.scrollY || 0;
                 window.scrollBy(0, $stepPx);
+                var afterY = window.scrollY || 0;
+                return JSON.stringify({ scrolled: afterY > beforeY, scrollTop: afterY, maxScroll: 0, atEnd: afterY <= beforeY + 2 });
             }
-            return JSON.stringify({ scrolled: true });
         })();
     """.trimIndent()
 
     fun scriptResetConversationScroll(): String = """
         (function() {
-            var firstItem = document.querySelector("div[class*='DivItemContainer']");
-            var list = document.querySelector("[data-e2e='dm-new-conversation-list']") ||
-                       document.querySelector("[data-e2e='chat-list']") ||
-                       (firstItem ? firstItem.parentElement : null);
-            if (list) list.scrollTop = 0;
+            $JS_FIND_SCROLL_CONTAINER_FN
+            var list = findConversationScrollList();
+            if (list) {
+                list.scrollTop = 0;
+                try { list.dispatchEvent(new Event('scroll', { bubbles: true })); } catch (e) {}
+            }
             return JSON.stringify({ reset: true });
         })();
     """.trimIndent()
@@ -112,10 +315,9 @@ object TikTokDomScripts {
         val quotedName = JSONObject.quote(name)
         return """
             (function() {
+                $JS_CONVERSATION_HELPERS_FN
                 var uid = $quotedId;
                 var targetName = $quotedName;
-                var itemSel = "[data-e2e='dm-new-conversation-item'], [data-e2e='chat-item'], div[class*='DivItemContainer']";
-                var nickSel = "[data-e2e='dm-new-conversation-nickname'], [class*='SpanNicknameText'], [class*='PInfoNickname'], [data-e2e='chat-item-name']";
 
                 function clickIfVisible(el) {
                     if (!el) return false;
@@ -136,24 +338,26 @@ object TikTokDomScripts {
                 }
 
                 if (targetName) {
-                    var items = document.querySelectorAll(itemSel);
-                    for (var i = 0; i < items.length; i++) {
-                        var nick = items[i].querySelector(nickSel);
-                        var txt = nick ? (nick.textContent || nick.innerText || '').trim() : '';
-                        if (txt && txt === targetName && clickIfVisible(items[i])) {
+                    var items = collectConversationItems();
+                    var extracted = [];
+                    for (var e = 0; e < items.length; e++) {
+                        extracted.push({ el: items[e], fields: extractRowFields(items[e]) });
+                    }
+                    for (var i = 0; i < extracted.length; i++) {
+                        var txt = extracted[i].fields.name;
+                        if (txt && txt === targetName && clickIfVisible(extracted[i].el)) {
                             return JSON.stringify({ found: true });
                         }
                     }
-                    for (var s = 0; s < items.length; s++) {
-                        var nickSub = items[s].querySelector(nickSel);
-                        var txtSub = nickSub ? (nickSub.textContent || nickSub.innerText || '').trim() : '';
-                        if (txtSub && txtSub.indexOf(targetName) !== -1 && clickIfVisible(items[s])) {
+                    for (var s = 0; s < extracted.length; s++) {
+                        var txtSub = extracted[s].fields.name;
+                        if (txtSub && txtSub.indexOf(targetName) !== -1 && clickIfVisible(extracted[s].el)) {
                             return JSON.stringify({ found: true });
                         }
                     }
-                    for (var j = 0; j < items.length; j++) {
-                        var raw = (items[j].innerText || items[j].textContent || '').trim();
-                        if (raw.indexOf(targetName) !== -1 && clickIfVisible(items[j])) {
+                    for (var j = 0; j < extracted.length; j++) {
+                        var raw = extracted[j].fields.rawText;
+                        if (raw && raw.indexOf(targetName) !== -1 && clickIfVisible(extracted[j].el)) {
                             return JSON.stringify({ found: true });
                         }
                     }

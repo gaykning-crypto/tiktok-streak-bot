@@ -108,8 +108,11 @@ private fun MainScreen(vm: MainViewModel) {
 
     val loginLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
-    ) {
+    ) { result ->
         vm.refreshAuthNow()
+        if (result.resultCode == Activity.RESULT_OK) {
+            vm.refreshInbox()
+        }
     }
 
     val notifLauncher = rememberLauncherForActivityResult(

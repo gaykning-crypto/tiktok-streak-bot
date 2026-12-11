@@ -17,12 +17,25 @@ object DomScriptParser {
         val detail: String = ""
     )
 
+    data class ScrollResult(
+        val scrolled: Boolean,
+        val atEnd: Boolean
+    )
+
     private val NOTIFICATION_ACTIVITY_PHRASES = listOf(
         "started following you",
         "liked your video",
         "mentioned you",
         "commented on",
         "system notifications"
+    )
+
+    private val SYSTEM_ROW_NAMES = setOf(
+        "new followers",
+        "activity",
+        "system notifications",
+        "message requests",
+        "requests"
     )
 
     fun unquoteJsEvalResult(raw: String?): String {
@@ -79,7 +92,7 @@ object DomScriptParser {
             }
 
             val name = obj.safeOptString("name").trim()
-            if (name.isEmpty() || ConfigStore.isDisallowedName(name)) {
+            if (name.isEmpty() || ConfigStore.isDisallowedName(name) || name.lowercase() in SYSTEM_ROW_NAMES) {
                 continue
             }
 
@@ -97,7 +110,13 @@ object DomScriptParser {
             }
 
             if (seenIds.add(convId)) {
-                results.add(ConversationSummary(id = convId, name = name))
+                results.add(
+                    ConversationSummary(
+                        id = convId,
+                        name = name,
+                        lastMessagePreview = preview.ifEmpty { null }
+                    )
+                )
             }
         }
         return results
@@ -107,6 +126,20 @@ object DomScriptParser {
         val text = unquoteJsEvalResult(rawEvalResult)
         if (text.isBlank()) return false
         return runCatching { JSONObject(text).optBoolean("found", false) }.getOrDefault(false)
+    }
+
+    fun parseScrollResult(rawEvalResult: String?): ScrollResult {
+        val text = unquoteJsEvalResult(rawEvalResult)
+        if (text.isBlank()) return ScrollResult(scrolled = false, atEnd = true)
+        return try {
+            val obj = JSONObject(text)
+            ScrollResult(
+                scrolled = obj.optBoolean("scrolled", false),
+                atEnd = obj.optBoolean("atEnd", true)
+            )
+        } catch (_: Exception) {
+            ScrollResult(scrolled = false, atEnd = true)
+        }
     }
 
     fun parseTypeAndSendResult(rawEvalResult: String?): ActionBoolResult {

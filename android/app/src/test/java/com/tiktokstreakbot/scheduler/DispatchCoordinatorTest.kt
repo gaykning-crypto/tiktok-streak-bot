@@ -61,6 +61,7 @@ class DispatchCoordinatorTest {
         var onDispatchSuspendHook: (suspend () -> Unit)? = null
     ) : StreakEngine {
         var dispatchCalls = 0
+        var lastDispatchIsTest: Boolean? = null
         var fetchCalls = 0
         var sendTestCalls = 0
         var lastTestArgs: Triple<String, String, String>? = null
@@ -68,8 +69,13 @@ class DispatchCoordinatorTest {
             fetchCalls++
             return fetchOutcome
         }
-        override suspend fun dispatchStreaks(force: Boolean, onLog: (String) -> Unit): DispatchResult {
+        override suspend fun dispatchStreaks(
+            force: Boolean,
+            isTest: Boolean,
+            onLog: (String) -> Unit
+        ): DispatchResult {
             dispatchCalls++
+            lastDispatchIsTest = isTest
             onDispatchSuspendHook?.invoke()
             onDispatchHook?.invoke()
             return dispatchOutcome
@@ -428,6 +434,43 @@ class DispatchCoordinatorTest {
 
         coordinator.runDispatch(force = true, triggerSource = "manual")
         assertFalse(coordinator.isRunning.value)
+        assertEquals(false, engine.lastDispatchIsTest)
         assertTrue(logs.entries.value.any { it.message.contains("Failed to reschedule alarms") })
+    }
+
+    @Test
+    fun groupTestPassesIsTestAndOfflineSingleTestRecordsFailureStatus() = runTest {
+        val config = ConfigStore(File(tempFolder.root, "config.json")).apply {
+            mergeFetchedConversations(listOf(ConversationSummary("u1", "Alice")))
+            setFriendEnabled("u1", true)
+        }
+        val logs = ActivityLogStore(File(tempFolder.root, "log.json"))
+        val alarms = FakeAlarmScheduler()
+        val notifier = FakeNotifier()
+        val engine = FakeEngine(dispatchOutcome = DispatchResult(sentCount = 1))
+
+        val onlineCoordinator = DispatchCoordinator(
+            configStore = config,
+            logStore = logs,
+            engine = engine,
+            alarmScheduler = alarms,
+            connectivity = object : ConnectivityPort { override fun isOnline() = true },
+            notifier = notifier
+        )
+        onlineCoordinator.runDispatch(force = true, triggerSource = "group_test")
+        assertEquals(true, engine.lastDispatchIsTest)
+
+        val offlineCoordinator = DispatchCoordinator(
+            configStore = config,
+            logStore = logs,
+            engine = engine,
+            alarmScheduler = alarms,
+            connectivity = object : ConnectivityPort { override fun isOnline() = false },
+            notifier = notifier
+        )
+        assertFalse(offlineCoordinator.runSendTest("u1", "Alice", "🔥"))
+        val friend = config.getConfig().friends["u1"]!!
+        assertEquals(false, friend.lastStatusOk)
+        assertTrue(friend.lastStatus?.contains("offline") == true)
     }
 }

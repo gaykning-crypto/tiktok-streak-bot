@@ -251,4 +251,42 @@ class ConfigStoreTest {
         store.setAllFriendsEnabled(false)
         assertTrue(ConfigStore(file).getConfig().friends.values.none { it.enabled })
     }
+
+    @Test
+    fun persistsMessagePreviewAndDispatchOutcomeStatus() {
+        val file = File(tempFolder.root, "config.json")
+        val store = ConfigStore(file)
+        store.mergeFetchedConversations(
+            listOf(ConversationSummary("u1", "Alice", lastMessagePreview = "Hey there"))
+        )
+        assertEquals("Hey there", ConfigStore(file).getConfig().friends["u1"]?.lastMessagePreview)
+
+        val tsFail = LocalDateTime.of(2026, 12, 11, 16, 20, 0)
+        store.recordDispatchOutcome(
+            userId = "u1",
+            ok = false,
+            isTest = true,
+            failureReason = "not sent",
+            now = tsFail
+        )
+        val afterFail = ConfigStore(file).getConfig().friends["u1"]!!
+        assertEquals(null, afterFail.lastSent)
+        assertEquals(false, afterFail.lastStatusOk)
+        assertEquals("2026-12-11", afterFail.lastStatusDate)
+        assertTrue(afterFail.lastStatus?.contains("Test failed") == true)
+
+        val tsOk = LocalDateTime.of(2026, 12, 11, 16, 25, 0)
+        store.recordDispatchOutcome(
+            userId = "u1",
+            ok = true,
+            isTest = true,
+            sentMessage = "🔥",
+            now = tsOk
+        )
+        val afterOk = ConfigStore(file).getConfig().friends["u1"]!!
+        assertEquals("2026-12-11T16:25:00", afterOk.lastSent)
+        assertEquals(true, afterOk.lastStatusOk)
+        assertEquals("✓ Test sent · 16:25", afterOk.lastStatus)
+        assertEquals("You: 🔥", afterOk.lastMessagePreview)
+    }
 }

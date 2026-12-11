@@ -133,11 +133,20 @@ class ConfigStore(private val configFile: File) {
         for (conv in conversations) {
             val cleanName = conv.name.trim()
             if (conv.id.isBlank() || isDisallowedName(cleanName)) continue
+            val cleanPreview = conv.lastMessagePreview?.trim()?.ifEmpty { null }
             val prev = existing[conv.id]
             merged[conv.id] = if (prev != null) {
-                prev.copy(name = cleanName)
+                prev.copy(
+                    name = cleanName,
+                    lastMessagePreview = cleanPreview ?: prev.lastMessagePreview
+                )
             } else {
-                FriendTarget(id = conv.id, name = cleanName, enabled = false)
+                FriendTarget(
+                    id = conv.id,
+                    name = cleanName,
+                    enabled = false,
+                    lastMessagePreview = cleanPreview
+                )
             }
         }
 
@@ -167,11 +176,53 @@ class ConfigStore(private val configFile: File) {
     fun recordStreakSent(userId: String, now: LocalDateTime = LocalDateTime.now()) = synchronized(lock) {
         val current = _configFlow.value
         val existing = current.friends[userId] ?: return
+        val hhmm = now.format(DateTimeFormatter.ofPattern("HH:mm"))
+        val today = now.format(DateTimeFormatter.ISO_LOCAL_DATE)
         val updatedFriends = LinkedHashMap(current.friends)
         updatedFriends[userId] = existing.copy(
             lastSent = now.format(DateTimeFormatter.ISO_LOCAL_DATE_TIME),
-            streakCount = existing.streakCount + 1
+            streakCount = existing.streakCount + 1,
+            lastStatus = "✓ Sent · $hhmm",
+            lastStatusOk = true,
+            lastStatusDate = today
         )
+        commitUnlocked(current.copy(friends = updatedFriends))
+    }
+
+    fun recordDispatchOutcome(
+        userId: String,
+        ok: Boolean,
+        isTest: Boolean,
+        sentMessage: String = "",
+        failureReason: String = "",
+        now: LocalDateTime = LocalDateTime.now()
+    ) = synchronized(lock) {
+        val current = _configFlow.value
+        val existing = current.friends[userId] ?: return
+        val hhmm = now.format(DateTimeFormatter.ofPattern("HH:mm"))
+        val today = now.format(DateTimeFormatter.ISO_LOCAL_DATE)
+        val updatedFriends = LinkedHashMap(current.friends)
+        updatedFriends[userId] = if (ok) {
+            val label = if (isTest) "✓ Test sent · $hhmm" else "✓ Sent · $hhmm"
+            val preview = sentMessage.trim().takeIf { it.isNotEmpty() }?.let { "You: $it" }
+                ?: existing.lastMessagePreview
+            existing.copy(
+                lastSent = now.format(DateTimeFormatter.ISO_LOCAL_DATE_TIME),
+                streakCount = existing.streakCount + 1,
+                lastMessagePreview = preview,
+                lastStatus = label,
+                lastStatusOk = true,
+                lastStatusDate = today
+            )
+        } else {
+            val reasonPart = failureReason.trim().takeIf { it.isNotEmpty() }?.let { " ($it)" } ?: ""
+            val label = if (isTest) "✗ Test failed · $hhmm$reasonPart" else "✗ Failed · $hhmm$reasonPart"
+            existing.copy(
+                lastStatus = label,
+                lastStatusOk = false,
+                lastStatusDate = today
+            )
+        }
         commitUnlocked(current.copy(friends = updatedFriends))
     }
 
@@ -244,7 +295,15 @@ class ConfigStore(private val configFile: File) {
                 name = rawName.trim(),
                 enabled = item.optBoolean("enabled", false),
                 lastSent = item.optNullableString("last_sent"),
-                streakCount = item.optInt("streak_count", 0).coerceAtLeast(0)
+                streakCount = item.optInt("streak_count", 0).coerceAtLeast(0),
+                lastMessagePreview = item.optNullableString("last_message_preview"),
+                lastStatus = item.optNullableString("last_status"),
+                lastStatusOk = if (item.has("last_status_ok") && !item.isNull("last_status_ok")) {
+                    item.optBoolean("last_status_ok")
+                } else {
+                    null
+                },
+                lastStatusDate = item.optNullableString("last_status_date")
             )
         }
 
@@ -287,6 +346,10 @@ class ConfigStore(private val configFile: File) {
                     put("enabled", friend.enabled)
                     put("last_sent", friend.lastSent ?: JSONObject.NULL)
                     put("streak_count", friend.streakCount)
+                    put("last_message_preview", friend.lastMessagePreview ?: JSONObject.NULL)
+                    put("last_status", friend.lastStatus ?: JSONObject.NULL)
+                    put("last_status_ok", friend.lastStatusOk ?: JSONObject.NULL)
+                    put("last_status_date", friend.lastStatusDate ?: JSONObject.NULL)
                 }
             )
         }

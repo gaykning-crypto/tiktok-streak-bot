@@ -214,14 +214,18 @@ def test_monochrome_app_instantiation_and_features(tmp_path, monkeypatch):
         app.after = orig_after
         app._is_busy = False
 
-        # Test login completion triggers catchup
+        # Test login completion triggers auto-refresh and catchup
         mock_engine.open_interactive_login.return_value = True
+        orig_refresh = app._refresh_friends
         orig_catchup = app._check_startup_catchup
+        app._refresh_friends = MagicMock()
         app._check_startup_catchup = MagicMock()
         app._run_login()
         app._poll_ui_queue()
         app.update()
+        app._refresh_friends.assert_called_once()
         app._check_startup_catchup.assert_called_once()
+        app._refresh_friends = orig_refresh
 
         # Test toggle auto_send_startup triggers catchup when enabled
         app.startup_send_var.set(True)

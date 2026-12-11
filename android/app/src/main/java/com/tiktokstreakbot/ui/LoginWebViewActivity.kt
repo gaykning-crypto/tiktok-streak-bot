@@ -186,8 +186,9 @@ class LoginWebViewActivity : ComponentActivity() {
                     if (check.hasPositiveSignal) {
                         loginCompleted = true
                         popupDialog?.dismiss()
+                        runCatching { CookieManager.getInstance().flush() }
                         app.sessionStore.markAuthenticated()
-                        app.logStore.append("✓ TikTok login successful! Session saved.")
+                        app.logStore.append("✓ TikTok login successful! Syncing inbox...")
                         setResult(RESULT_OK)
                         finish()
                     }

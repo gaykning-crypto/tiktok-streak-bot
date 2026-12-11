@@ -797,16 +797,18 @@ class MonochromeApp(ctk.CTk):
         threading.Thread(target=self._run_login, daemon=True).start()
 
     def _run_login(self):
+        ok = False
         try:
             self.log("Opening login window...")
             ok = self.engine.open_interactive_login(log_callback=self.log)
             self.post_to_main(self._update_status_indicator)
-            if ok:
-                self.post_to_main(self._check_startup_catchup)
         except Exception as e:
             self.log(f"Login error: {e}")
         finally:
             self._is_busy = False
+        if ok:
+            self.post_to_main(self._refresh_friends)
+            self.post_to_main(self._check_startup_catchup)
 
     def _refresh_friends(self):
         if self._is_busy:

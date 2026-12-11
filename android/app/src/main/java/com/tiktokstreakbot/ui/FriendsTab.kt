@@ -26,6 +26,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tiktokstreakbot.data.AppConfig
@@ -139,7 +140,7 @@ fun FriendsTab(
                     .padding(16.dp)
             ) {
                 Text(
-                    text = "No friends synced yet. Tap LOGIN first, then tap REFRESH INBOX.",
+                    text = "No friends synced yet. Tap LOGIN to sign in (auto-syncs inbox) or tap REFRESH INBOX.",
                     color = MonoColors.TextMuted,
                     fontSize = 12.sp,
                     fontFamily = FontFamily.Monospace
@@ -151,7 +152,24 @@ fun FriendsTab(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 items(friendList, key = { it.id }) { friend ->
+                    val hasTodayStatus = friend.lastStatusDate == todayDate && !friend.lastStatus.isNullOrBlank()
                     val sentToday = (friend.lastSent ?: "").startsWith(todayDate)
+                    val (subtitleText, subtitleColor) = when {
+                        hasTodayStatus -> friend.lastStatus!! to when (friend.lastStatusOk) {
+                            true -> MonoColors.StatusGreen
+                            false -> MonoColors.StatusRed
+                            null -> MonoColors.TextMuted
+                        }
+                        sentToday -> {
+                            val hhmm = friend.lastSent?.substringAfter("T", "")?.take(5).orEmpty()
+                            val suffix = if (hhmm.isNotEmpty()) " · $hhmm" else ""
+                            "✓ Sent today$suffix" to MonoColors.StatusGreen
+                        }
+                        !friend.lastMessagePreview.isNullOrBlank() -> {
+                            "Latest: ${friend.lastMessagePreview}" to MonoColors.TextMuted
+                        }
+                        else -> "Ready · not sent today" to MonoColors.TextMuted
+                    }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -174,13 +192,17 @@ fun FriendsTab(
                                 text = friend.name,
                                 color = MonoColors.TextWhite,
                                 fontSize = 14.sp,
-                                fontWeight = FontWeight.SemiBold
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = if (sentToday) "SENT TODAY" else "PENDING",
-                                color = if (sentToday) MonoColors.StatusGreen else MonoColors.TextMuted,
+                                text = subtitleText,
+                                color = subtitleColor,
                                 fontSize = 11.sp,
-                                fontFamily = FontFamily.Monospace
+                                fontFamily = FontFamily.Monospace,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                         Spacer(modifier = Modifier.width(6.dp))

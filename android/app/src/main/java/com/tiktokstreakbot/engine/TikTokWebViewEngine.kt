@@ -12,6 +12,7 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import com.tiktokstreakbot.data.ConfigStore
+import com.tiktokstreakbot.data.ConversationSummary
 import com.tiktokstreakbot.data.DispatchResult
 import com.tiktokstreakbot.data.FetchResult
 import com.tiktokstreakbot.data.MessageMode
@@ -30,7 +31,7 @@ import kotlin.coroutines.resume
 
 interface StreakEngine {
     suspend fun fetchConversations(onLog: (String) -> Unit): FetchResult
-    suspend fun dispatchStreaks(force: Boolean, onLog: (String) -> Unit): DispatchResult
+    suspend fun dispatchStreaks(force: Boolean, isTest: Boolean = false, onLog: (String) -> Unit): DispatchResult
     suspend fun sendTestMessage(userId: String, name: String, message: String, onLog: (String) -> Unit): Boolean
 }
 
@@ -55,13 +56,62 @@ class TikTokWebViewEngine(
                     return@withOffscreenWebView FetchResult.SessionExpired
                 }
 
-                val raw = evalJs(webView, TikTokDomScripts.SCRIPT_SCRAPE_CONVERSATIONS)
-                val list = DomScriptParser.parseConversationsJson(raw)
+                // Allow initial inbox rows (groups + 1-on-1 chats) to finish hydrating, then scroll-scan full list
+                delay(1200)
+                val accumulated = LinkedHashMap<String, ConversationSummary>()
+                var stepsScanned = 0
+                var emptyScrollsInRow = 0
+                var endRetries = 0
+
+                evalJs(webView, TikTokDomScripts.scriptResetConversationScroll())
+                delay(250)
+
+                for (step in 0..MAX_INBOX_SCAN_SCROLLS) {
+                    stepsScanned = step + 1
+                    val raw = evalJs(webView, TikTokDomScripts.SCRIPT_SCRAPE_CONVERSATIONS)
+                    val batch = DomScriptParser.parseConversationsJson(raw)
+                    var added = 0
+                    for (conv in batch) {
+                        val existing = accumulated[conv.id]
+                        if (existing == null) {
+                            accumulated[conv.id] = conv
+                            added++
+                        } else if (existing.lastMessagePreview.isNullOrBlank() && !conv.lastMessagePreview.isNullOrBlank()) {
+                            accumulated[conv.id] = conv
+                        }
+                    }
+
+                    if (step == MAX_INBOX_SCAN_SCROLLS) break
+                    val scrollRes = DomScriptParser.parseScrollResult(
+                        evalJs(webView, TikTokDomScripts.scriptScrollConversationList(400))
+                    )
+                    if (added == 0 && step > 0) {
+                        emptyScrollsInRow++
+                    } else {
+                        emptyScrollsInRow = 0
+                    }
+                    if (scrollRes.atEnd) {
+                        if (endRetries < 1) {
+                            // Give infinite-scroll inbox one brief chance to lazy-load more chats
+                            endRetries++
+                            delay(800)
+                            continue
+                        }
+                        break
+                    }
+                    endRetries = 0
+                    if (emptyScrollsInRow >= 2) break
+                    delay(450)
+                }
+
+                evalJs(webView, TikTokDomScripts.scriptResetConversationScroll())
+
+                val list = accumulated.values.toList()
                 if (list.isEmpty()) {
                     onLog("Inbox returned 0 chats — keeping existing friend list intact.")
                 } else {
                     configStore.mergeFetchedConversations(list)
-                    onLog("✓ Synced ${list.size} conversation(s) from TikTok inbox.")
+                    onLog("✓ Synced ${list.size} chat(s) from TikTok inbox ($stepsScanned view scan(s)).")
                 }
                 FetchResult.Success(list)
             }
@@ -72,6 +122,7 @@ class TikTokWebViewEngine(
 
     override suspend fun dispatchStreaks(
         force: Boolean,
+        isTest: Boolean,
         onLog: (String) -> Unit
     ): DispatchResult {
         val cfg = configStore.getConfig()
@@ -93,17 +144,18 @@ class TikTokWebViewEngine(
         }
 
         val isSequential = cfg.messages.mode == MessageMode.SEQUENTIAL
+        val logPrefix = if (isTest) "[GROUP TEST] " else ""
 
         return try {
             withOffscreenWebView { webView ->
                 val loaded = loadMessagesPage(webView)
                 if (!loaded) {
-                    onLog("✗ Network/timeout loading TikTok messages page.")
+                    onLog("${logPrefix}✗ Network/timeout loading TikTok messages page.")
                     return@withOffscreenWebView DispatchResult(networkError = true)
                 }
 
                 if (!verifyAuthenticatedAndWaitForList(webView)) {
-                    onLog("✗ TikTok session expired. Redirected to login — tap RE-LOGIN.")
+                    onLog("${logPrefix}✗ TikTok session expired. Redirected to login — tap RE-LOGIN.")
                     return@withOffscreenWebView DispatchResult(sessionExpired = true)
                 }
 
@@ -114,14 +166,15 @@ class TikTokWebViewEngine(
 
                 for (target in pending) {
                     val msg = batchSequentialMsg ?: configStore.getNextMessage()
-                    onLog("Sending '$msg' to ${target.name}...")
+                    onLog("${logPrefix}Sending '$msg' to ${target.name}...")
 
                     val ok = sendMessageInOpenPage(
                         webView = webView,
                         userId = target.id,
                         name = target.name,
                         message = msg,
-                        logPrefix = "",
+                        logPrefix = logPrefix,
+                        isTest = isTest,
                         onLog = onLog
                     )
                     if (ok) {
@@ -140,7 +193,7 @@ class TikTokWebViewEngine(
                 )
             }
         } catch (_: TimeoutCancellationException) {
-            onLog("✗ Streak dispatch timed out after 180s.")
+            onLog("${logPrefix}✗ Streak dispatch timed out after 180s.")
             DispatchResult(networkError = true)
         }
     }
@@ -157,11 +210,23 @@ class TikTokWebViewEngine(
 
             val loaded = loadMessagesPage(webView)
             if (!loaded) {
+                configStore.recordDispatchOutcome(
+                    userId = userId,
+                    ok = false,
+                    isTest = true,
+                    failureReason = "page load failed"
+                )
                 onLog("[TEST] ✗ Failed loading TikTok messages page.")
                 return@withOffscreenWebView false
             }
 
             if (!verifyAuthenticatedAndWaitForList(webView)) {
+                configStore.recordDispatchOutcome(
+                    userId = userId,
+                    ok = false,
+                    isTest = true,
+                    failureReason = "session expired"
+                )
                 onLog("[TEST] ✗ Session expired. Tap RE-LOGIN to authenticate.")
                 return@withOffscreenWebView false
             }
@@ -172,10 +237,17 @@ class TikTokWebViewEngine(
                 name = label,
                 message = message,
                 logPrefix = "[TEST] ",
+                isTest = true,
                 onLog = onLog
             )
         }
     } catch (_: TimeoutCancellationException) {
+        configStore.recordDispatchOutcome(
+            userId = userId,
+            ok = false,
+            isTest = true,
+            failureReason = "timed out"
+        )
         onLog("[TEST] ✗ Test message timed out after 180s.")
         false
     }
@@ -186,16 +258,29 @@ class TikTokWebViewEngine(
         name: String,
         message: String,
         logPrefix: String,
+        isTest: Boolean,
         onLog: (String) -> Unit
     ): Boolean {
         val selected = findAndClickConversation(webView, userId, name)
         if (!selected) {
+            configStore.recordDispatchOutcome(
+                userId = userId,
+                ok = false,
+                isTest = isTest,
+                failureReason = "chat not found"
+            )
             onLog("${logPrefix}✗ Could not find conversation for $name")
             return false
         }
 
         val editorReady = waitForInputEditor(webView)
         if (!editorReady) {
+            configStore.recordDispatchOutcome(
+                userId = userId,
+                ok = false,
+                isTest = isTest,
+                failureReason = "input not loaded"
+            )
             onLog("${logPrefix}✗ Chat input box did not load for $name")
             return false
         }
@@ -218,6 +303,12 @@ class TikTokWebViewEngine(
         }
 
         if (!insertRes.ok) {
+            configStore.recordDispatchOutcome(
+                userId = userId,
+                ok = false,
+                isTest = isTest,
+                failureReason = "type failed"
+            )
             onLog("${logPrefix}✗ Could not type message for $name (${insertRes.detail})")
             return false
         }
@@ -245,10 +336,21 @@ class TikTokWebViewEngine(
         }
 
         return if (verify.cleared) {
-            configStore.recordStreakSent(userId)
+            configStore.recordDispatchOutcome(
+                userId = userId,
+                ok = true,
+                isTest = isTest,
+                sentMessage = message
+            )
             onLog("${logPrefix}✓ Sent streak to $name")
             true
         } else {
+            configStore.recordDispatchOutcome(
+                userId = userId,
+                ok = false,
+                isTest = isTest,
+                failureReason = "not sent"
+            )
             val diag = "type=${insertRes.detail}, send=${sendRes.detail}${if (usedNativeEnter) "+nativeEnter" else ""}, rem='${verify.remaining}'"
             onLog("${logPrefix}✗ Message remained in input box for $name ($diag)")
             false
@@ -308,7 +410,7 @@ class TikTokWebViewEngine(
         webView: WebView,
         userId: String,
         name: String,
-        maxScrolls: Int = 5
+        maxScrolls: Int = MAX_INBOX_SCAN_SCROLLS
     ): Boolean {
         if (DomScriptParser.parseSelectResult(
                 evalJs(webView, TikTokDomScripts.scriptSelectConversation(userId, name))
@@ -327,7 +429,9 @@ class TikTokWebViewEngine(
         }
 
         for (step in 1..maxScrolls) {
-            evalJs(webView, TikTokDomScripts.scriptScrollConversationList(350))
+            val scrollRes = DomScriptParser.parseScrollResult(
+                evalJs(webView, TikTokDomScripts.scriptScrollConversationList(400))
+            )
             delay(400)
             if (DomScriptParser.parseSelectResult(
                     evalJs(webView, TikTokDomScripts.scriptSelectConversation(userId, name))
@@ -335,6 +439,7 @@ class TikTokWebViewEngine(
             ) {
                 return true
             }
+            if (scrollRes.atEnd) break
         }
         evalJs(webView, TikTokDomScripts.scriptResetConversationScroll())
         return false
@@ -472,5 +577,9 @@ class TikTokWebViewEngine(
                 runCatching { webView.destroy() }
             }
         }
+    }
+
+    companion object {
+        private const val MAX_INBOX_SCAN_SCROLLS = 15
     }
 }

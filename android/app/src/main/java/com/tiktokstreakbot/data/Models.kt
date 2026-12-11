@@ -41,12 +41,17 @@ data class FriendTarget(
     val name: String,
     val enabled: Boolean = false,
     val lastSent: String? = null,
-    val streakCount: Int = 0
+    val streakCount: Int = 0,
+    val lastMessagePreview: String? = null,
+    val lastStatus: String? = null,
+    val lastStatusOk: Boolean? = null,
+    val lastStatusDate: String? = null
 )
 
 data class ConversationSummary(
     val id: String,
-    val name: String
+    val name: String,
+    val lastMessagePreview: String? = null
 )
 
 data class AppConfig(

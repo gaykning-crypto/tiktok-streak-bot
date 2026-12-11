@@ -75,7 +75,8 @@ class DispatchCoordinator(
                 return DispatchResult(networkError = true)
             }
 
-            val result = engine.dispatchStreaks(force = force) { msg ->
+            val isGroupTest = triggerSource == "group_test"
+            val result = engine.dispatchStreaks(force = force, isTest = isGroupTest) { msg ->
                 logStore.append(msg)
             }
 
@@ -149,6 +150,12 @@ class DispatchCoordinator(
         _isRunning.value = true
         try {
             if (!connectivity.isOnline()) {
+                configStore.recordDispatchOutcome(
+                    userId = userId,
+                    ok = false,
+                    isTest = true,
+                    failureReason = "offline"
+                )
                 logStore.append("[TEST] ✗ Cannot send test while offline.")
                 return false
             }

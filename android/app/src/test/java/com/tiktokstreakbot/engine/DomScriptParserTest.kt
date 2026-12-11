@@ -36,8 +36,10 @@ class DomScriptParserTest {
         assertEquals(2, result.size)
         assertEquals("conv_1", result[0].id)
         assertEquals("Alice", result[0].name)
+        assertEquals("🔥", result[0].lastMessagePreview)
         assertEquals("chat_dave", result[1].id)
         assertEquals("Dave 🔥", result[1].name)
+        assertEquals("hi", result[1].lastMessagePreview)
     }
 
     @Test
@@ -106,6 +108,13 @@ class DomScriptParserTest {
         assertTrue(DomScriptParser.parseReadyCheck(JSONObject.quote("""{"ready":true}""")))
         assertFalse(DomScriptParser.parseReadyCheck("  null  "))
         assertFalse(DomScriptParser.parseReadyCheck("not-json"))
+
+        val scrollOk = DomScriptParser.parseScrollResult(JSONObject.quote("""{"scrolled":true,"atEnd":false}"""))
+        assertTrue(scrollOk.scrolled)
+        assertFalse(scrollOk.atEnd)
+        val scrollBad = DomScriptParser.parseScrollResult("null")
+        assertFalse(scrollBad.scrolled)
+        assertTrue(scrollBad.atEnd)
     }
 
     @Test
@@ -127,5 +136,8 @@ class DomScriptParserTest {
         val exactIdx = selectScript.indexOf("txt === targetName")
         val subIdx = selectScript.indexOf("indexOf(targetName)")
         assertTrue(exactIdx in 0 until subIdx)
+        assertTrue(selectScript.contains("collectConversationItems"))
+        assertTrue(TikTokDomScripts.SCRIPT_SCRAPE_CONVERSATIONS.contains("collectConversationItems"))
+        assertTrue(TikTokDomScripts.scriptScrollConversationList(400).contains("new Event('scroll'"))
     }
 }
