@@ -1,0 +1,215 @@
+package com.tiktokstreakbot.data
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.time.LocalDateTime
+import kotlin.random.Random
+
+class ConfigStoreTest {
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
+
+    @Test
+    fun createsDefaultConfigWhenMissing() {
+        val file = File(tempFolder.root, "config.json")
+        val store = ConfigStore(file)
+
+        val cfg = store.getConfig()
+        assertTrue(file.exists())
+        assertTrue(cfg.schedule.enabled)
+        assertEquals("23:00", cfg.schedule.time)
+        assertEquals("00:00", cfg.schedule.rolloverTime)
+        assertTrue(cfg.schedule.autoSendOnBoot)
+        assertNull(cfg.schedule.lastRolloverDoneDay)
+        assertEquals(MessageMode.DEFAULT, cfg.messages.mode)
+        assertEquals("🔥", cfg.messages.defaultText)
+        assertTrue(cfg.friends.isEmpty())
+    }
+
+    @Test
+    fun sanitizesDisallowedPhrasesOnLoadAndMerge() {
+        val file = File(tempFolder.root, "config.json")
+        val store = ConfigStore(file)
+
+        store.mergeFetchedConversations(
+            listOf(
+                ConversationSummary("u1", "Alice"),
+                ConversationSummary("u2", "Bob started following you"),
+                ConversationSummary("u3", "You sent a sticker"),
+                ConversationSummary("u4", "   ")
+            )
+        )
+
+        val friends = store.getConfig().friends
+        assertEquals(setOf("u1"), friends.keys)
+        assertEquals("Alice", friends["u1"]?.name)
+
+        // Verify load-time sanitization as well
+        file.writeText(
+            """
+            {
+              "version": "1.0.0",
+              "friends": {
+                "selected": {
+                  "u1": { "name": "Alice", "enabled": true, "last_sent": null, "streak_count": 2 },
+                  "u5": { "name": "Someone liked your video", "enabled": true, "last_sent": null, "streak_count": 0 }
+                }
+              }
+            }
+            """.trimIndent(),
+            Charsets.UTF_8
+        )
+        val reloaded = ConfigStore(file).getConfig().friends
+        assertEquals(setOf("u1"), reloaded.keys)
+        assertNull(reloaded["u1"]?.lastSent)
+        assertEquals(2, reloaded["u1"]?.streakCount)
+    }
+
+    @Test
+    fun emptyFetchDoesNotWipeExistingFriends() {
+        val file = File(tempFolder.root, "config.json")
+        val store = ConfigStore(file)
+
+        store.mergeFetchedConversations(listOf(ConversationSummary("u1", "Alice")))
+        store.setFriendEnabled("u1", true)
+        store.mergeFetchedConversations(emptyList())
+
+        val friends = store.getConfig().friends
+        assertEquals(1, friends.size)
+        assertTrue(friends["u1"]?.enabled == true)
+    }
+
+    @Test
+    fun partialFetchPreservesEnabledFriendsAndMetadata() {
+        val file = File(tempFolder.root, "config.json")
+        val store = ConfigStore(file)
+
+        store.mergeFetchedConversations(
+            listOf(
+                ConversationSummary("u1", "Alice"),
+                ConversationSummary("u2", "Bob")
+            )
+        )
+        store.setFriendEnabled("u1", true)
+        store.recordStreakSent("u1", LocalDateTime.of(2026, 12, 11, 23, 0, 5))
+
+        // Partial fetch only sees u2 (renamed) and new u3; u1 is offscreen
+        store.mergeFetchedConversations(
+            listOf(
+                ConversationSummary("u2", "Bobby"),
+                ConversationSummary("u3", "Charlie")
+            )
+        )
+
+        val reloaded = ConfigStore(file).getConfig().friends
+        assertEquals(setOf("u1", "u2", "u3"), reloaded.keys)
+        assertTrue(reloaded["u1"]?.enabled == true)
+        assertEquals(1, reloaded["u1"]?.streakCount)
+        assertEquals("2026-12-11T23:00:05", reloaded["u1"]?.lastSent)
+        assertEquals("Bobby", reloaded["u2"]?.name)
+        assertFalse(reloaded["u3"]?.enabled == true)
+    }
+
+    @Test
+    fun messageModesRotateAndPersistSequentialIndex() {
+        val file = File(tempFolder.root, "config.json")
+        val store = ConfigStore(file)
+
+        assertEquals("🔥", store.getNextMessage())
+
+        store.updateMessages(
+            mode = MessageMode.SEQUENTIAL,
+            defaultText = "🔥",
+            customPool = listOf("Msg 1", "Msg 2")
+        )
+        assertEquals("Msg 1", store.getNextMessage())
+        assertEquals("Msg 2", ConfigStore(file).getNextMessage())
+        assertEquals("Msg 1", ConfigStore(file).getNextMessage())
+
+        store.updateMessages(
+            mode = MessageMode.RANDOM,
+            defaultText = "Fallback",
+            customPool = listOf("A", "B")
+        )
+        val picked = store.getNextMessage(Random(42))
+        assertTrue(picked == "A" || picked == "B")
+    }
+
+    @Test
+    fun tracksPendingStreaksAndTodaySummary() {
+        val file = File(tempFolder.root, "config.json")
+        val store = ConfigStore(file)
+
+        store.mergeFetchedConversations(
+            listOf(
+                ConversationSummary("u1", "Alice"),
+                ConversationSummary("u2", "Bob"),
+                ConversationSummary("u3", "Charlie")
+            )
+        )
+        store.setFriendEnabled("u1", true)
+        store.setFriendEnabled("u2", true)
+
+        assertTrue(store.hasPendingStreaksToday("2026-12-11"))
+        assertEquals(Triple(0, 2, 2), store.getTodaySummary("2026-12-11"))
+
+        store.recordStreakSent("u1", LocalDateTime.of(2026, 12, 11, 0, 1, 0))
+        assertTrue(store.hasPendingStreaksToday("2026-12-11"))
+        assertEquals(Triple(1, 2, 1), store.getTodaySummary("2026-12-11"))
+
+        store.recordStreakSent("u2", LocalDateTime.of(2026, 12, 11, 0, 1, 10))
+        assertFalse(store.hasPendingStreaksToday("2026-12-11"))
+        assertEquals(Triple(2, 2, 0), store.getTodaySummary("2026-12-11"))
+    }
+
+    @Test
+    fun validates24HourTimeStrings() {
+        assertTrue(ConfigStore.isValidTimeHHMM("00:00"))
+        assertTrue(ConfigStore.isValidTimeHHMM("23:59"))
+        assertFalse(ConfigStore.isValidTimeHHMM("24:00"))
+        assertFalse(ConfigStore.isValidTimeHHMM("9:00"))
+        assertFalse(ConfigStore.isValidTimeHHMM("12:60"))
+        assertFalse(ConfigStore.isValidTimeHHMM("abc"))
+    }
+
+    @Test
+    fun recoversFromCorruptJsonFile() {
+        val file = File(tempFolder.root, "config.json")
+        file.writeText("{corrupt json", Charsets.UTF_8)
+
+        val store = ConfigStore(file)
+        val cfg = store.getConfig()
+
+        assertEquals("23:00", cfg.schedule.time)
+        assertEquals(MessageMode.DEFAULT, cfg.messages.mode)
+        assertTrue(cfg.friends.isEmpty())
+    }
+
+    @Test
+    fun updatesScheduleAndRolloverDayWhileIgnoringInvalidTimes() {
+        val file = File(tempFolder.root, "config.json")
+        val store = ConfigStore(file)
+
+        store.updateSchedule(
+            enabled = false,
+            time = "25:99",
+            rolloverTime = "01:30",
+            autoSendOnBoot = false
+        )
+        store.setLastRolloverDoneDay("2026-12-11")
+
+        val reloaded = ConfigStore(file).getConfig().schedule
+        assertFalse(reloaded.enabled)
+        assertEquals("23:00", reloaded.time)
+        assertEquals("01:30", reloaded.rolloverTime)
+        assertFalse(reloaded.autoSendOnBoot)
+        assertEquals("2026-12-11", reloaded.lastRolloverDoneDay)
+    }
+}
