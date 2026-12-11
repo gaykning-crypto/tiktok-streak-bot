@@ -76,7 +76,7 @@ jobs:
               echo "::error::ANDROID_KEYSTORE_BASE64 is set, but required signing secret(s) are missing:$missing"
               exit 1
             fi
-            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "${{ runner.temp }}/release.jks"
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "${{ runner.temp }}/release.jks"
             echo "has_keystore=true" >> "$GITHUB_OUTPUT"
             echo "keystore_path=${{ runner.temp }}/release.jks" >> "$GITHUB_OUTPUT"
           else
