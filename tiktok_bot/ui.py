@@ -31,6 +31,9 @@ MAX_ROLLOVER_RETRIES = 5
 ROLLOVER_RETRY_DELAY_MS = 60000
 WAKE_JUMP_THRESHOLD_SECS = 15.0
 WAKE_NETWORK_SETTLE_MS = 5000
+AUTO_REFRESH_ATTEMPT_COOLDOWN_SECS = 300.0
+AUTO_REFRESH_OPTION_MAP = {"Off": 0, "6h": 6, "12h": 12, "24h": 24}
+AUTO_REFRESH_HOURS_TO_LABEL = {v: k for k, v in AUTO_REFRESH_OPTION_MAP.items()}
 
 
 class MonochromeApp(ctk.CTk):
@@ -57,6 +60,8 @@ class MonochromeApp(ctk.CTk):
         self._pending_update_check_id = None
         self._pending_countdown_id = None
         self._pending_startup_catchup_id = None
+        self._pending_auto_refresh_id = None
+        self._last_auto_refresh_attempt_ts = 0.0
         now = datetime.now()
         self._rollover_done_day = self._compute_initial_rollover_done_day(now, self._get_rollover_time_safe())
         self._rollover_retry_count = 0
@@ -73,6 +78,7 @@ class MonochromeApp(ctk.CTk):
         self._refresh_countdown()
         self._pending_startup_catchup_id = self.after(3000, self._check_startup_catchup)
         self._pending_update_check_id = self.after(2500, self._trigger_update_check_silent)
+        self._pending_auto_refresh_id = self.after(4500, self._maybe_auto_refresh_inbox)
 
     @staticmethod
     def _compute_initial_rollover_done_day(now: datetime, rollover_time: str) -> Optional[str]:
@@ -98,6 +104,7 @@ class MonochromeApp(ctk.CTk):
             "_pending_update_check_id",
             "_pending_countdown_id",
             "_pending_startup_catchup_id",
+            "_pending_auto_refresh_id",
         ):
             self._cancel_timer(attr)
         super().destroy()
@@ -183,7 +190,10 @@ class MonochromeApp(ctk.CTk):
         self._update_banner_visible = False
 
     def _build_tabs(self):
-        self.tabview = ctk.CTkTabview(self, fg_color=PANEL_BG, border_width=1, border_color=BORDER_COLOR)
+        self.tabview = ctk.CTkTabview(
+            self, fg_color=PANEL_BG, border_width=1, border_color=BORDER_COLOR,
+            command=self._on_tab_changed
+        )
         self.tabview.pack(fill="both", expand=True, padx=10, pady=(5, 10))
 
         self.tab_log = self.tabview.add("ACTIVITY LOG")
@@ -346,6 +356,27 @@ class MonochromeApp(ctk.CTk):
         )
         self.sleep_switch.pack(anchor="w", padx=12, pady=6)
 
+        refresh_row = ctk.CTkFrame(switches_frame, fg_color="transparent")
+        refresh_row.pack(fill="x", padx=12, pady=(4, 6))
+        ctk.CTkLabel(
+            refresh_row, text="AUTO-REFRESH FRIENDS ON OPEN:", font=FONT_MONO, text_color=TEXT_WHITE
+        ).pack(side="left", padx=(0, 10))
+        init_hours = self._get_auto_refresh_hours_safe()
+        self.auto_refresh_var = ctk.StringVar(value=AUTO_REFRESH_HOURS_TO_LABEL.get(init_hours, "12h"))
+        self.auto_refresh_menu = ctk.CTkSegmentedButton(
+            refresh_row,
+            values=list(AUTO_REFRESH_OPTION_MAP.keys()),
+            variable=self.auto_refresh_var,
+            font=FONT_MONO,
+            fg_color=PANEL_BG,
+            selected_color="#4A4A4A",
+            selected_hover_color="#5A5A5A",
+            unselected_color=BG_DARK,
+            text_color=TEXT_WHITE,
+            command=self._on_auto_refresh_changed
+        )
+        self.auto_refresh_menu.pack(side="left")
+
         test_boot_btn = ctk.CTkButton(
             switches_frame,
             text="⚡ TEST FIRST-OF-DAY AUTO-SEND (SELECTED FRIENDS)",
@@ -410,6 +441,11 @@ class MonochromeApp(ctk.CTk):
         self.search_entry.pack(side="right")
         self.search_entry.bind("<KeyRelease>", self._on_filter_changed)
 
+        self.sync_status_label = ctk.CTkLabel(
+            frame, text=self._format_last_sync_label(), font=FONT_MONO, text_color=TEXT_MUTED
+        )
+        self.sync_status_label.pack(anchor="w", padx=12, pady=(0, 2))
+
         self.friends_scroll = ctk.CTkScrollableFrame(frame, fg_color=BG_DARK, border_width=1, border_color=BORDER_COLOR)
         self.friends_scroll.pack(fill="both", expand=True, padx=10, pady=5)
         self._populate_friends_list()
@@ -471,6 +507,75 @@ class MonochromeApp(ctk.CTk):
             test_btn.pack(side="right", padx=6)
 
         self._update_today_summary()
+        self._update_sync_status_label()
+
+    def _get_auto_refresh_hours_safe(self) -> int:
+        getter = getattr(self.config, "get_inbox_auto_refresh_hours", None)
+        val = getter() if callable(getter) else 12
+        return val if isinstance(val, int) and val in AUTO_REFRESH_HOURS_TO_LABEL else 12
+
+    def _format_last_sync_label(self) -> str:
+        hours = self._get_auto_refresh_hours_safe()
+        auto_str = "Auto off" if hours == 0 else f"Auto {hours}h"
+        getter = getattr(self.config, "get_last_inbox_sync", None)
+        raw = getter() if callable(getter) else None
+        if not isinstance(raw, str) or not raw.strip():
+            return f"Inbox: Never synced  |  {auto_str}"
+        try:
+            dt = datetime.fromisoformat(raw.strip())
+            now = datetime.now()
+            mins = int((now - dt).total_seconds() // 60)
+            if 0 <= mins <= 1:
+                when = "Synced just now"
+            elif 2 <= mins <= 59:
+                when = f"Synced {mins}m ago"
+            elif dt.date() == now.date():
+                when = f"Synced {dt.strftime('%H:%M')}"
+            else:
+                when = f"Synced {dt.strftime('%m-%d %H:%M')}"
+        except Exception:
+            when = "Never synced"
+        return f"Inbox: {when}  |  {auto_str}"
+
+    def _update_sync_status_label(self):
+        try:
+            if hasattr(self, "sync_status_label") and self.sync_status_label.winfo_exists():
+                self.sync_status_label.configure(text=self._format_last_sync_label())
+        except Exception:
+            pass
+
+    def _on_auto_refresh_changed(self, value: str):
+        hours = AUTO_REFRESH_OPTION_MAP.get(value, 12)
+        setter = getattr(self.config, "set_inbox_auto_refresh_hours", None)
+        if callable(setter):
+            setter(hours)
+        self._update_sync_status_label()
+        desc = "disabled" if hours == 0 else f"every {hours}h on open"
+        self.log(f"[Inbox] Auto-refresh {desc}.")
+
+    def _on_tab_changed(self):
+        try:
+            if self.tabview.get() == "FRIENDS / TARGETS":
+                self._update_sync_status_label()
+                self._maybe_auto_refresh_inbox()
+        except Exception:
+            pass
+
+    def _maybe_auto_refresh_inbox(self):
+        self._pending_auto_refresh_id = None
+        if self._is_busy or not self.engine.is_authenticated():
+            return
+        due_fn = getattr(self.config, "is_inbox_sync_due", None)
+        due = due_fn() if callable(due_fn) else False
+        if not isinstance(due, bool) or not due:
+            return
+        now_ts = time.time()
+        if now_ts - getattr(self, "_last_auto_refresh_attempt_ts", 0.0) < AUTO_REFRESH_ATTEMPT_COOLDOWN_SECS:
+            return
+        self._last_auto_refresh_attempt_ts = now_ts
+        hours = self._get_auto_refresh_hours_safe()
+        self.log(f"[Inbox] Auto-refreshing friends list (cooldown {hours}h reached)...")
+        self._refresh_friends()
 
     def _build_messages_tab(self):
         frame = self.tab_messages
@@ -814,6 +919,7 @@ class MonochromeApp(ctk.CTk):
         if self._is_busy:
             self.log("An operation is already in progress. Please wait.")
             return
+        self._last_auto_refresh_attempt_ts = time.time()
         self._is_busy = True
         threading.Thread(target=self._run_refresh_friends, daemon=True).start()
 
@@ -841,6 +947,9 @@ class MonochromeApp(ctk.CTk):
                     new_targets[uid] = info
 
             self.config.set_all_friend_targets(new_targets)
+            rec = getattr(self.config, "record_inbox_synced", None)
+            if callable(rec):
+                rec()
             self.post_to_main(self._populate_friends_list)
             self.log(f"Loaded {len(convs)} direct message friends.")
         except Exception as e:

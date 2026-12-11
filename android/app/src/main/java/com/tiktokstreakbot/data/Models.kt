@@ -22,7 +22,9 @@ data class ScheduleConfig(
     val time: String = "23:00",
     val rolloverTime: String = "00:00",
     val autoSendOnBoot: Boolean = true,
-    val lastRolloverDoneDay: String? = null
+    val lastRolloverDoneDay: String? = null,
+    val inboxAutoRefreshHours: Int = 12,
+    val lastInboxSync: String? = null
 )
 
 data class MessagesConfig(

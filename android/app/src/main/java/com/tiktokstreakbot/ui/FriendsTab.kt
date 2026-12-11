@@ -20,8 +20,14 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
@@ -30,6 +36,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tiktokstreakbot.data.AppConfig
+import com.tiktokstreakbot.data.ConfigStore
 import com.tiktokstreakbot.data.FriendTarget
 
 @Composable
@@ -44,11 +51,24 @@ fun FriendsTab(
     onToggleFriend: (String, Boolean) -> Unit,
     onSendTest: (String, String) -> Unit
 ) {
-    val friendList = config.friends.values.sortedWith(
+    var searchQuery by remember { mutableStateOf("") }
+    val allFriends = config.friends.values.sortedWith(
         compareByDescending<FriendTarget> { it.enabled }
             .thenBy { it.name.lowercase() }
     )
-    val selectedCount = friendList.count { it.enabled }
+    val cleanQuery = searchQuery.trim().lowercase()
+    val friendList = if (cleanQuery.isEmpty()) {
+        allFriends
+    } else {
+        allFriends.filter {
+            it.name.lowercase().contains(cleanQuery) ||
+                (it.lastMessagePreview ?: "").lowercase().contains(cleanQuery)
+        }
+    }
+    val selectedCount = allFriends.count { it.enabled }
+    val refreshHours = ConfigStore.normalizeAutoRefreshHours(config.schedule.inboxAutoRefreshHours)
+    val autoLabel = if (refreshHours == 0) "Auto off" else "Auto ${refreshHours}h"
+    val syncLabel = "${ConfigStore.formatLastSyncLabel(config.schedule.lastInboxSync)} · $autoLabel"
 
     Column(
         modifier = Modifier
@@ -60,13 +80,24 @@ fun FriendsTab(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = "TARGETS ($selectedCount / ${friendList.size})",
-                color = MonoColors.TextMuted,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold,
-                fontFamily = FontFamily.Monospace
-            )
+            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                Text(
+                    text = "TARGETS ($selectedCount / ${allFriends.size})",
+                    color = MonoColors.TextMuted,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace,
+                    maxLines = 1
+                )
+                Text(
+                    text = syncLabel,
+                    color = MonoColors.TextMuted,
+                    fontSize = 10.sp,
+                    fontFamily = FontFamily.Monospace,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
             Button(
                 onClick = onRefreshInbox,
                 enabled = !isRunning,
@@ -85,7 +116,7 @@ fun FriendsTab(
             }
         }
 
-        if (friendList.isNotEmpty()) {
+        if (allFriends.isNotEmpty()) {
             Spacer(modifier = Modifier.height(8.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -127,11 +158,33 @@ fun FriendsTab(
                     Text("NONE", color = MonoColors.TextMuted, fontSize = 11.sp, maxLines = 1)
                 }
             }
+            Spacer(modifier = Modifier.height(8.dp))
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                placeholder = {
+                    Text(
+                        text = "Search friends...",
+                        color = MonoColors.TextMuted,
+                        fontSize = 12.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                },
+                trailingIcon = {
+                    if (searchQuery.isNotEmpty()) {
+                        TextButton(onClick = { searchQuery = "" }) {
+                            Text("X", color = MonoColors.TextMuted, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                        }
+                    }
+                },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
         }
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        if (friendList.isEmpty()) {
+        if (allFriends.isEmpty()) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -141,6 +194,21 @@ fun FriendsTab(
             ) {
                 Text(
                     text = "No friends synced yet. Tap LOGIN to sign in (auto-syncs inbox) or tap REFRESH INBOX.",
+                    color = MonoColors.TextMuted,
+                    fontSize = 12.sp,
+                    fontFamily = FontFamily.Monospace
+                )
+            }
+        } else if (friendList.isEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MonoColors.PanelBg, RoundedCornerShape(4.dp))
+                    .border(1.dp, MonoColors.Border, RoundedCornerShape(4.dp))
+                    .padding(16.dp)
+            ) {
+                Text(
+                    text = "No friends match \"$searchQuery\".",
                     color = MonoColors.TextMuted,
                     fontSize = 12.sp,
                     fontFamily = FontFamily.Monospace

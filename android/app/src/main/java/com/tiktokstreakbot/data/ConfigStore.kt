@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.time.Duration
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import kotlin.random.Random
@@ -50,17 +51,20 @@ class ConfigStore(private val configFile: File) {
         enabled: Boolean,
         time: String,
         rolloverTime: String,
-        autoSendOnBoot: Boolean
+        autoSendOnBoot: Boolean,
+        inboxAutoRefreshHours: Int = _configFlow.value.schedule.inboxAutoRefreshHours
     ) = synchronized(lock) {
         val current = _configFlow.value
         val validTime = if (isValidTimeHHMM(time)) time.trim() else current.schedule.time
         val validRollover = if (isValidTimeHHMM(rolloverTime)) rolloverTime.trim() else current.schedule.rolloverTime
+        val validRefreshHours = normalizeAutoRefreshHours(inboxAutoRefreshHours)
         val updated = current.copy(
             schedule = current.schedule.copy(
                 enabled = enabled,
                 time = validTime,
                 rolloverTime = validRollover,
-                autoSendOnBoot = autoSendOnBoot
+                autoSendOnBoot = autoSendOnBoot,
+                inboxAutoRefreshHours = validRefreshHours
             )
         )
         commitUnlocked(updated)
@@ -117,7 +121,10 @@ class ConfigStore(private val configFile: File) {
         }
     }
 
-    fun mergeFetchedConversations(conversations: List<ConversationSummary>) = synchronized(lock) {
+    fun mergeFetchedConversations(
+        conversations: List<ConversationSummary>,
+        now: LocalDateTime = LocalDateTime.now()
+    ) = synchronized(lock) {
         if (conversations.isEmpty()) return
         val current = _configFlow.value
         val existing = current.friends
@@ -151,7 +158,13 @@ class ConfigStore(private val configFile: File) {
         }
 
         if (merged.isNotEmpty()) {
-            commitUnlocked(current.copy(friends = merged))
+            val syncedAt = now.format(DateTimeFormatter.ISO_LOCAL_DATE_TIME)
+            commitUnlocked(
+                current.copy(
+                    schedule = current.schedule.copy(lastInboxSync = syncedAt),
+                    friends = merged
+                )
+            )
         }
     }
 
@@ -262,7 +275,9 @@ class ConfigStore(private val configFile: File) {
             time = scheduleObj.optNullableString("time")?.takeIf(::isValidTimeHHMM) ?: "23:00",
             rolloverTime = scheduleObj.optNullableString("rollover_time")?.takeIf(::isValidTimeHHMM) ?: "00:00",
             autoSendOnBoot = scheduleObj.optBoolean("auto_send_on_boot", true),
-            lastRolloverDoneDay = scheduleObj.optNullableString("last_rollover_done_day")
+            lastRolloverDoneDay = scheduleObj.optNullableString("last_rollover_done_day"),
+            inboxAutoRefreshHours = normalizeAutoRefreshHours(scheduleObj.optInt("inbox_auto_refresh_hours", 12)),
+            lastInboxSync = scheduleObj.optNullableString("last_inbox_sync")
         )
 
         val msgObj = root.optJSONObject("messages") ?: JSONObject()
@@ -325,6 +340,8 @@ class ConfigStore(private val configFile: File) {
             put("rollover_time", config.schedule.rolloverTime)
             put("auto_send_on_boot", config.schedule.autoSendOnBoot)
             put("last_rollover_done_day", config.schedule.lastRolloverDoneDay ?: JSONObject.NULL)
+            put("inbox_auto_refresh_hours", normalizeAutoRefreshHours(config.schedule.inboxAutoRefreshHours))
+            put("last_inbox_sync", config.schedule.lastInboxSync ?: JSONObject.NULL)
         }
 
         val poolArr = JSONArray().apply {
@@ -396,5 +413,39 @@ class ConfigStore(private val configFile: File) {
         }
 
         fun isValidTimeHHMM(value: String): Boolean = TIME_REGEX.matches(value.trim())
+
+        val AUTO_REFRESH_HOUR_OPTIONS = listOf(0, 6, 12, 24)
+
+        fun normalizeAutoRefreshHours(hours: Int): Int =
+            if (hours in AUTO_REFRESH_HOUR_OPTIONS) hours else 12
+
+        fun isInboxSyncDue(
+            config: AppConfig,
+            now: LocalDateTime = LocalDateTime.now()
+        ): Boolean {
+            val hours = normalizeAutoRefreshHours(config.schedule.inboxAutoRefreshHours)
+            if (hours <= 0) return false
+            val lastRaw = config.schedule.lastInboxSync?.trim()
+            if (lastRaw.isNullOrEmpty()) return true
+            val last = runCatching { LocalDateTime.parse(lastRaw) }.getOrNull() ?: return true
+            return !now.isBefore(last.plusHours(hours.toLong()))
+        }
+
+        fun formatLastSyncLabel(
+            lastInboxSync: String?,
+            now: LocalDateTime = LocalDateTime.now()
+        ): String {
+            val raw = lastInboxSync?.trim()
+            if (raw.isNullOrEmpty()) return "Never synced"
+            val parsed = runCatching { LocalDateTime.parse(raw) }.getOrNull() ?: return "Never synced"
+            val mins = Duration.between(parsed, now).toMinutes()
+            return when {
+                mins in 0..1 -> "Synced just now"
+                mins in 2..59 -> "Synced ${mins}m ago"
+                parsed.toLocalDate() == now.toLocalDate() ->
+                    "Synced ${parsed.format(DateTimeFormatter.ofPattern("HH:mm"))}"
+                else -> "Synced ${parsed.format(DateTimeFormatter.ofPattern("MM-dd HH:mm"))}"
+            }
+        }
     }
 }

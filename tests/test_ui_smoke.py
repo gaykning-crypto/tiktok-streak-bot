@@ -431,6 +431,26 @@ def test_monochrome_app_instantiation_and_features(tmp_path, monkeypatch):
             time.sleep(0.05)
         mock_engine.dispatch_streaks_to_targets.assert_called_with(force=True, log_callback=app.log)
 
+        # 16. Auto-refresh inbox cooldown selector and guarded trigger
+        assert hasattr(app, "auto_refresh_menu")
+        assert hasattr(app, "sync_status_label")
+        app._on_auto_refresh_changed("6h")
+        mock_config.set_inbox_auto_refresh_hours.assert_called_with(6)
+
+        orig_refresh = app._refresh_friends
+        app._refresh_friends = MagicMock()
+        app._is_busy = False
+        app._last_auto_refresh_attempt_ts = 0.0
+        mock_engine.is_authenticated.return_value = True
+        mock_config.is_inbox_sync_due.return_value = True
+        app._maybe_auto_refresh_inbox()
+        app._refresh_friends.assert_called_once()
+
+        # Immediate second call is suppressed by attempt cooldown
+        app._maybe_auto_refresh_inbox()
+        app._refresh_friends.assert_called_once()
+        app._refresh_friends = orig_refresh
+
     finally:
         app.withdraw()
         app.destroy()

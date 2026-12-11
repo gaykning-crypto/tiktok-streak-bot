@@ -41,6 +41,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -105,6 +106,12 @@ private fun MainScreen(vm: MainViewModel) {
 
     var activeTab by remember { mutableIntStateOf(0) } // 0 = ACTIVITY LOG default
     var notifRequestedOnce by remember { mutableStateOf(false) }
+
+    LaunchedEffect(authState) {
+        if (authState == AuthState.CONNECTED) {
+            vm.maybeAutoRefreshInbox()
+        }
+    }
 
     val loginLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -387,6 +394,9 @@ private fun MainScreen(vm: MainViewModel) {
                         .clickable {
                             activeTab = idx
                             vm.clearSaveFeedback()
+                            if (idx == 1) {
+                                vm.maybeAutoRefreshInbox()
+                            }
                         }
                         .padding(vertical = 10.dp),
                     contentAlignment = Alignment.Center
@@ -438,8 +448,8 @@ private fun MainScreen(vm: MainViewModel) {
                     },
                     isCheckingUpdates = updateState is UpdateUiState.Checking || updateState is UpdateUiState.Downloading,
                     onCheckUpdates = { vm.checkForUpdates(manual = true) },
-                    onSave = { en, daily, roll, boot, mode, defTxt, poolTxt ->
-                        vm.saveScheduleAndMessages(en, daily, roll, boot, mode, defTxt, poolTxt)
+                    onSave = { en, daily, roll, boot, refreshHrs, mode, defTxt, poolTxt ->
+                        vm.saveScheduleAndMessages(en, daily, roll, boot, refreshHrs, mode, defTxt, poolTxt)
                     }
                 )
             }

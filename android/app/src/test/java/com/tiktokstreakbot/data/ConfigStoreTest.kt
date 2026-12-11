@@ -289,4 +289,36 @@ class ConfigStoreTest {
         assertEquals("✓ Test sent · 16:25", afterOk.lastStatus)
         assertEquals("You: 🔥", afterOk.lastMessagePreview)
     }
+
+    @Test
+    fun tracksLastInboxSyncAndEvaluatesAutoRefreshCooldown() {
+        val file = File(tempFolder.root, "config.json")
+        val store = ConfigStore(file)
+        val t0 = LocalDateTime.of(2026, 12, 11, 10, 0, 0)
+
+        // Default is 12h; never synced -> due immediately
+        assertEquals(12, store.getConfig().schedule.inboxAutoRefreshHours)
+        assertNull(store.getConfig().schedule.lastInboxSync)
+        assertTrue(ConfigStore.isInboxSyncDue(store.getConfig(), t0))
+        assertEquals("Never synced", ConfigStore.formatLastSyncLabel(null, t0))
+
+        // Syncing conversations records lastInboxSync
+        store.mergeFetchedConversations(listOf(ConversationSummary("u1", "Alice")), now = t0)
+        val reloaded = ConfigStore(file).getConfig()
+        assertEquals("2026-12-11T10:00:00", reloaded.schedule.lastInboxSync)
+        assertFalse(ConfigStore.isInboxSyncDue(reloaded, t0.plusHours(11).plusMinutes(59)))
+        assertTrue(ConfigStore.isInboxSyncDue(reloaded, t0.plusHours(12)))
+        assertEquals("Synced just now", ConfigStore.formatLastSyncLabel(reloaded.schedule.lastInboxSync, t0.plusSeconds(30)))
+        assertEquals("Synced 25m ago", ConfigStore.formatLastSyncLabel(reloaded.schedule.lastInboxSync, t0.plusMinutes(25)))
+        assertEquals("Synced 10:00", ConfigStore.formatLastSyncLabel(reloaded.schedule.lastInboxSync, t0.plusHours(3)))
+        assertEquals("Synced 12-11 10:00", ConfigStore.formatLastSyncLabel(reloaded.schedule.lastInboxSync, t0.plusDays(1)))
+
+        // Disabling auto-refresh (0) never reports due; invalid value normalizes to 12
+        store.updateSchedule(true, "23:00", "00:00", true, inboxAutoRefreshHours = 0)
+        assertEquals(0, ConfigStore(file).getConfig().schedule.inboxAutoRefreshHours)
+        assertFalse(ConfigStore.isInboxSyncDue(store.getConfig(), t0.plusDays(5)))
+
+        store.updateSchedule(true, "23:00", "00:00", true, inboxAutoRefreshHours = 99)
+        assertEquals(12, ConfigStore(file).getConfig().schedule.inboxAutoRefreshHours)
+    }
 }

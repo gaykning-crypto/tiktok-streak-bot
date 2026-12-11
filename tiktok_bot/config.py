@@ -3,10 +3,12 @@ import copy
 import json
 import random
 import threading
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Dict, Any, List
+from typing import Dict, Any, List, Optional
 from tiktok_bot.paths import get_config_path, ensure_app_dirs
+
+ALLOWED_AUTO_REFRESH_HOURS = (0, 6, 12, 24)
 
 DEFAULT_CONFIG: Dict[str, Any] = {
     "version": "1.0.0",
@@ -26,6 +28,8 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     },
     "friends": {
         "auto_include_new": False,
+        "inbox_auto_refresh_hours": 12,
+        "last_inbox_sync": None,
         "selected": {}
     },
     "settings": {
@@ -200,3 +204,36 @@ class ConfigManager:
             if user_id in selected:
                 selected[user_id]["last_sent"] = datetime.now().isoformat()
                 self._save_unlocked()
+
+    def get_inbox_auto_refresh_hours(self) -> int:
+        raw = self._data.get("friends", {}).get("inbox_auto_refresh_hours", 12)
+        return raw if isinstance(raw, int) and raw in ALLOWED_AUTO_REFRESH_HOURS else 12
+
+    def set_inbox_auto_refresh_hours(self, hours: int) -> None:
+        val = hours if isinstance(hours, int) and hours in ALLOWED_AUTO_REFRESH_HOURS else 12
+        self._data.setdefault("friends", {})["inbox_auto_refresh_hours"] = val
+        self.save()
+
+    def get_last_inbox_sync(self) -> Optional[str]:
+        val = self._data.get("friends", {}).get("last_inbox_sync")
+        return val if isinstance(val, str) and val.strip() else None
+
+    def record_inbox_synced(self, now: Optional[datetime] = None) -> None:
+        ts = (now or datetime.now()).isoformat(timespec="seconds")
+        with self._lock:
+            self._data.setdefault("friends", {})["last_inbox_sync"] = ts
+            self._save_unlocked()
+
+    def is_inbox_sync_due(self, now: Optional[datetime] = None) -> bool:
+        hours = self.get_inbox_auto_refresh_hours()
+        if hours <= 0:
+            return False
+        last_raw = self.get_last_inbox_sync()
+        if not last_raw:
+            return True
+        try:
+            last_dt = datetime.fromisoformat(last_raw)
+        except Exception:
+            return True
+        current = now or datetime.now()
+        return current >= last_dt + timedelta(hours=hours)

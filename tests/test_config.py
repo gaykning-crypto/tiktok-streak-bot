@@ -123,3 +123,33 @@ def test_sleep_after_dispatch_setting(tmp_path, monkeypatch):
     assert cfg.get_sleep_after_dispatch() is False
     cfg.set_sleep_after_dispatch(True)
     assert cfg.get_sleep_after_dispatch() is True
+
+
+def test_inbox_auto_refresh_cooldown_and_sync_timestamp(tmp_path, monkeypatch):
+    from datetime import datetime, timedelta
+
+    test_cfg = tmp_path / "config.json"
+    monkeypatch.setattr("tiktok_bot.config.get_config_path", lambda: test_cfg)
+
+    cfg = ConfigManager()
+    t0 = datetime(2026, 12, 11, 10, 0, 0)
+    assert cfg.get_inbox_auto_refresh_hours() == 12
+    assert cfg.get_last_inbox_sync() is None
+    assert cfg.is_inbox_sync_due(now=t0) is True
+
+    cfg.record_inbox_synced(now=t0)
+    assert cfg.get_last_inbox_sync() == "2026-12-11T10:00:00"
+    assert cfg.is_inbox_sync_due(now=t0 + timedelta(hours=11, minutes=59)) is False
+    assert cfg.is_inbox_sync_due(now=t0 + timedelta(hours=12)) is True
+
+    cfg.set_inbox_auto_refresh_hours(0)
+    assert cfg.get_inbox_auto_refresh_hours() == 0
+    assert cfg.is_inbox_sync_due(now=t0 + timedelta(days=3)) is False
+
+    cfg.set_inbox_auto_refresh_hours(6)
+    reloaded = ConfigManager()
+    assert reloaded.get_inbox_auto_refresh_hours() == 6
+    assert reloaded.is_inbox_sync_due(now=t0 + timedelta(hours=6)) is True
+
+    cfg.set_inbox_auto_refresh_hours(999)
+    assert cfg.get_inbox_auto_refresh_hours() == 12

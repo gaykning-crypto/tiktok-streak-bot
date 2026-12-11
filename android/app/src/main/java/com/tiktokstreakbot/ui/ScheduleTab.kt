@@ -32,6 +32,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tiktokstreakbot.data.AppConfig
+import com.tiktokstreakbot.data.ConfigStore
 import com.tiktokstreakbot.data.MessageMode
 
 @Composable
@@ -42,12 +43,15 @@ fun ScheduleTab(
     updateStatusLabel: String?,
     isCheckingUpdates: Boolean,
     onCheckUpdates: () -> Unit,
-    onSave: (Boolean, String, String, Boolean, MessageMode, String, String) -> Unit
+    onSave: (Boolean, String, String, Boolean, Int, MessageMode, String, String) -> Unit
 ) {
     var enabled by remember(config.schedule.enabled) { mutableStateOf(config.schedule.enabled) }
     var dailyTime by remember(config.schedule.time) { mutableStateOf(config.schedule.time) }
     var rolloverTime by remember(config.schedule.rolloverTime) { mutableStateOf(config.schedule.rolloverTime) }
     var autoBoot by remember(config.schedule.autoSendOnBoot) { mutableStateOf(config.schedule.autoSendOnBoot) }
+    var autoRefreshHours by remember(config.schedule.inboxAutoRefreshHours) {
+        mutableStateOf(ConfigStore.normalizeAutoRefreshHours(config.schedule.inboxAutoRefreshHours))
+    }
     var mode by remember(config.messages.mode) { mutableStateOf(config.messages.mode) }
     var defaultText by remember(config.messages.defaultText) { mutableStateOf(config.messages.defaultText) }
     var poolText by remember(config.messages.customPool) {
@@ -106,6 +110,50 @@ fun ScheduleTab(
         ) {
             Text("AUTO-SEND CATCH-UP ON REBOOT", color = MonoColors.TextWhite, fontSize = 12.sp)
             Switch(checked = autoBoot, onCheckedChange = { autoBoot = it })
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                text = "AUTO-REFRESH FRIENDS ON OPEN",
+                color = MonoColors.TextMuted,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                fontFamily = FontFamily.Monospace
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                ConfigStore.AUTO_REFRESH_HOUR_OPTIONS.forEach { hours ->
+                    val selected = autoRefreshHours == hours
+                    val label = if (hours == 0) "OFF" else "${hours}H"
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .background(
+                                if (selected) MonoColors.ButtonWhite else MonoColors.PanelBg,
+                                RoundedCornerShape(4.dp)
+                            )
+                            .border(1.dp, MonoColors.Border, RoundedCornerShape(4.dp))
+                            .clickable { autoRefreshHours = hours }
+                            .padding(vertical = 10.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = label,
+                            color = if (selected) MonoColors.BgDark else MonoColors.TextWhite,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+            Text(
+                text = "Quietly refreshes inbox when opened after cooldown (0 background battery).",
+                color = MonoColors.TextMuted,
+                fontSize = 10.sp,
+                fontFamily = FontFamily.Monospace
+            )
         }
 
         Text(
@@ -171,7 +219,7 @@ fun ScheduleTab(
         }
 
         Button(
-            onClick = { onSave(enabled, dailyTime, rolloverTime, autoBoot, mode, defaultText, poolText) },
+            onClick = { onSave(enabled, dailyTime, rolloverTime, autoBoot, autoRefreshHours, mode, defaultText, poolText) },
             colors = ButtonDefaults.buttonColors(
                 containerColor = MonoColors.ButtonWhite,
                 contentColor = MonoColors.BgDark

@@ -66,6 +66,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _updateState = MutableStateFlow<UpdateUiState>(UpdateUiState.Idle)
     val updateState: StateFlow<UpdateUiState> = _updateState.asStateFlow()
     private val updateCheckInFlight = AtomicBoolean(false)
+    @Volatile
+    private var lastAutoRefreshAttemptMs: Long = 0L
 
     val appVersion: String = BuildConfig.VERSION_NAME
 
@@ -130,6 +132,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun refreshInbox() {
+        lastAutoRefreshAttemptMs = System.currentTimeMillis()
+        DispatchForegroundService.startRefreshInbox(app)
+    }
+
+    fun maybeAutoRefreshInbox() {
+        if (authState.value != AuthState.CONNECTED || isRunning.value) return
+        val cfg = app.configStore.getConfig()
+        if (!ConfigStore.isInboxSyncDue(cfg)) return
+        val nowMs = System.currentTimeMillis()
+        if (nowMs - lastAutoRefreshAttemptMs < AUTO_REFRESH_ATTEMPT_COOLDOWN_MS) return
+        lastAutoRefreshAttemptMs = nowMs
+        val hours = ConfigStore.normalizeAutoRefreshHours(cfg.schedule.inboxAutoRefreshHours)
+        val reason = if (cfg.schedule.lastInboxSync.isNullOrBlank()) "first sync" else "last sync > ${hours}h ago"
+        app.logStore.append("Auto-refreshing TikTok inbox ($reason)...")
         DispatchForegroundService.startRefreshInbox(app)
     }
 
@@ -165,6 +181,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         dailyTime: String,
         rolloverTime: String,
         autoSendOnBoot: Boolean,
+        inboxAutoRefreshHours: Int,
         mode: MessageMode,
         defaultText: String,
         poolText: String
@@ -180,12 +197,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
+        val normalizedRefresh = ConfigStore.normalizeAutoRefreshHours(inboxAutoRefreshHours)
         val pool = poolText.lines().map { it.trim() }.filter { it.isNotEmpty() }
         app.configStore.updateSchedule(
             enabled = enabled,
             time = cleanDaily,
             rolloverTime = cleanRollover,
-            autoSendOnBoot = autoSendOnBoot
+            autoSendOnBoot = autoSendOnBoot,
+            inboxAutoRefreshHours = normalizedRefresh
         )
         app.configStore.updateMessages(
             mode = mode,
@@ -193,7 +212,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             customPool = pool
         )
         app.alarmScheduler.rescheduleAll(app.configStore.getConfig())
-        app.logStore.append("Saved schedule (Daily $cleanDaily, Reset $cleanRollover, enabled=$enabled).")
+        val refreshText = if (normalizedRefresh == 0) "Off" else "${normalizedRefresh}h"
+        app.logStore.append("Saved schedule (Daily $cleanDaily, Reset $cleanRollover, Auto-Refresh $refreshText, enabled=$enabled).")
         _saveFeedback.value = "Saved! Alarms updated."
     }
 
@@ -285,5 +305,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 app.logStore.append("✗ Update download failed: $msg")
             }
         }
+    }
+
+    companion object {
+        private const val AUTO_REFRESH_ATTEMPT_COOLDOWN_MS = 5 * 60 * 1000L
     }
 }
