@@ -7,21 +7,28 @@ from typing import List
 def get_pyinstaller_args() -> List[str]:
     import customtkinter
     ctk_path = os.path.dirname(customtkinter.__file__)
-    main_script = str(Path(__file__).parent / "tiktok_bot" / "main.py")
+    repo_root = Path(__file__).parent
+    main_script = str(repo_root / "tiktok_bot" / "main.py")
+    assets_dir = repo_root / "tiktok_bot" / "assets"
+    icon_ico = assets_dir / "icon.ico"
 
-    return [
+    args = [
         sys.executable, "-m", "PyInstaller",
         "--name=TikTokStreakBot",
         "--noconfirm",
         "--onedir",
         "--windowed",
         f"--add-data={ctk_path};customtkinter",
+        f"--add-data={assets_dir};tiktok_bot/assets",
         "--collect-all=customtkinter",
         "--collect-all=playwright",
         "--collect-all=pystray",
         "--collect-all=PIL",
-        main_script
     ]
+    if icon_ico.exists():
+        args.append(f"--icon={icon_ico}")
+    args.append(main_script)
+    return args
 
 def build():
     cmd = get_pyinstaller_args()

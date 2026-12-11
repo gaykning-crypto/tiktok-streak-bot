@@ -71,11 +71,22 @@ def create_tray_icon(app, scheduler):
     try:
         import pystray
         from PIL import Image, ImageDraw
+        from tiktok_bot.paths import get_asset_path
 
-        img = Image.new("RGB", (32, 32), color="#121212")
-        draw = ImageDraw.Draw(img)
-        draw.rectangle([6, 6, 26, 26], fill="#FFFFFF")
-        draw.rectangle([10, 10, 22, 22], fill="#121212")
+        icon_png = get_asset_path("icon.png")
+        img = None
+        if icon_png.exists():
+            try:
+                img = Image.open(icon_png)
+                if hasattr(img, "resize"):
+                    img = img.resize((64, 64))
+            except Exception:
+                img = None
+        if img is None:
+            img = Image.new("RGB", (32, 32), color="#121212")
+            draw = ImageDraw.Draw(img)
+            draw.rectangle([6, 6, 26, 26], fill="#FFFFFF")
+            draw.rectangle([10, 10, 22, 22], fill="#121212")
 
         def show_app(icon, item):
             app.after(0, app.deiconify)

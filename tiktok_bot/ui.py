@@ -9,7 +9,7 @@ from tiktok_bot.theme import (
     BG_DARK, PANEL_BG, BORDER_COLOR, TEXT_WHITE, TEXT_MUTED, ACTIVE_BG,
     BUTTON_WHITE, BUTTON_WHITE_HOVER, FONT_MONO, FONT_HEADING, FONT_TITLE
 )
-from tiktok_bot.paths import get_log_path
+from tiktok_bot.paths import get_log_path, get_asset_path
 from tiktok_bot.config import ConfigManager
 from tiktok_bot.engine import TikTokEngine
 from tiktok_bot.scheduler import SchedulerEngine
@@ -49,6 +49,7 @@ class MonochromeApp(ctk.CTk):
         self.geometry("860x680")
         self.minsize(820, 580)
         self.configure(fg_color=BG_DARK)
+        self._apply_window_icon()
 
         self._filter_text = ""
         self._is_busy = False
@@ -84,6 +85,15 @@ class MonochromeApp(ctk.CTk):
     def _compute_initial_rollover_done_day(now: datetime, rollover_time: str) -> Optional[str]:
         """Leave rollover pending if app launches before today's custom reset time."""
         return now.strftime("%Y-%m-%d") if now.strftime("%H:%M") >= rollover_time else None
+
+    def _apply_window_icon(self) -> None:
+        """Apply bundled TikTok Glitch Flame icon to window titlebar and Windows taskbar."""
+        try:
+            ico_path = get_asset_path("icon.ico")
+            if ico_path.exists():
+                self.iconbitmap(str(ico_path))
+        except Exception:
+            pass
 
     def _cancel_timer(self, attr_name: str) -> None:
         """Safely cancel a tracked Tkinter `after` timer attribute if active."""
