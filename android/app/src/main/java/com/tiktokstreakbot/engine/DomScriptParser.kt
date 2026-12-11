@@ -1,0 +1,134 @@
+package com.tiktokstreakbot.engine
+
+import com.tiktokstreakbot.data.ConfigStore
+import com.tiktokstreakbot.data.ConversationSummary
+import org.json.JSONArray
+import org.json.JSONObject
+
+object DomScriptParser {
+
+    data class LoginCheckResult(
+        val onLoginPage: Boolean,
+        val hasPositiveSignal: Boolean
+    )
+
+    data class ActionBoolResult(
+        val ok: Boolean,
+        val detail: String = ""
+    )
+
+    private val NOTIFICATION_ACTIVITY_PHRASES = listOf(
+        "started following you",
+        "liked your video",
+        "mentioned you",
+        "commented on",
+        "system notifications"
+    )
+
+    fun unquoteJsEvalResult(raw: String?): String {
+        if (raw.isNullOrBlank()) return ""
+        val trimmed = raw.trim()
+        if (trimmed == "null") return ""
+        if (trimmed.length >= 2 && trimmed.startsWith("\"") && trimmed.endsWith("\"")) {
+            return try {
+                JSONArray("[$trimmed]").getString(0)
+            } catch (_: Exception) {
+                trimmed.removeSurrounding("\"")
+            }
+        }
+        return trimmed
+    }
+
+    fun parseLoginCheck(rawEvalResult: String?): LoginCheckResult {
+        val text = unquoteJsEvalResult(rawEvalResult)
+        if (text.isBlank()) return LoginCheckResult(onLoginPage = false, hasPositiveSignal = false)
+        return try {
+            val obj = JSONObject(text)
+            LoginCheckResult(
+                onLoginPage = obj.optBoolean("onLoginPage", false),
+                hasPositiveSignal = obj.optBoolean("hasPositiveSignal", false)
+            )
+        } catch (_: Exception) {
+            LoginCheckResult(onLoginPage = false, hasPositiveSignal = false)
+        }
+    }
+
+    fun parseReadyCheck(rawEvalResult: String?): Boolean {
+        val text = unquoteJsEvalResult(rawEvalResult)
+        if (text.isBlank()) return false
+        return runCatching { JSONObject(text).optBoolean("ready", false) }.getOrDefault(false)
+    }
+
+    fun parseConversationsJson(rawEvalResult: String?): List<ConversationSummary> {
+        val text = unquoteJsEvalResult(rawEvalResult)
+        if (text.isBlank()) return emptyList()
+        val arr = try {
+            JSONArray(text)
+        } catch (_: Exception) {
+            return emptyList()
+        }
+
+        val seenIds = HashSet<String>()
+        val results = ArrayList<ConversationSummary>()
+
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val rawLower = obj.safeOptString("rawText").lowercase()
+            if (NOTIFICATION_ACTIVITY_PHRASES.any { rawLower.contains(it) }) {
+                continue
+            }
+
+            val name = obj.safeOptString("name").trim()
+            if (name.isEmpty() || ConfigStore.isDisallowedName(name)) {
+                continue
+            }
+
+            val preview = obj.safeOptString("preview").trim()
+            if (preview.isNotEmpty() && name == preview) {
+                continue
+            }
+
+            val attrId = obj.safeOptString("id").trim()
+            val convId = if (attrId.isNotEmpty()) {
+                attrId
+            } else {
+                val slug = name.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_')
+                if (slug.isNotEmpty()) "chat_$slug" else "contact_$i"
+            }
+
+            if (seenIds.add(convId)) {
+                results.add(ConversationSummary(id = convId, name = name))
+            }
+        }
+        return results
+    }
+
+    fun parseSelectResult(rawEvalResult: String?): Boolean {
+        val text = unquoteJsEvalResult(rawEvalResult)
+        if (text.isBlank()) return false
+        return runCatching { JSONObject(text).optBoolean("found", false) }.getOrDefault(false)
+    }
+
+    fun parseTypeAndSendResult(rawEvalResult: String?): ActionBoolResult {
+        val text = unquoteJsEvalResult(rawEvalResult)
+        if (text.isBlank()) return ActionBoolResult(false, "empty-eval")
+        return try {
+            val obj = JSONObject(text)
+            ActionBoolResult(
+                ok = obj.optBoolean("ok", false),
+                detail = obj.safeOptString("detail")
+            )
+        } catch (_: Exception) {
+            ActionBoolResult(false, "parse-error")
+        }
+    }
+
+    fun parseInputClearedResult(rawEvalResult: String?): Boolean {
+        val text = unquoteJsEvalResult(rawEvalResult)
+        if (text.isBlank()) return false
+        return runCatching { JSONObject(text).optBoolean("cleared", false) }.getOrDefault(false)
+    }
+
+    private fun JSONObject.safeOptString(key: String): String =
+        if (isNull(key)) "" else optString(key, "")
+}
