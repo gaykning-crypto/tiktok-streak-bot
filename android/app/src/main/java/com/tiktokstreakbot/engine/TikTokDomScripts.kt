@@ -108,7 +108,14 @@ object TikTokDomScripts {
                     for (var i = 0; i < items.length; i++) {
                         var nick = items[i].querySelector(nickSel);
                         var txt = nick ? (nick.textContent || nick.innerText || '').trim() : '';
-                        if (txt && txt.indexOf(targetName) !== -1 && clickIfVisible(items[i])) {
+                        if (txt && txt === targetName && clickIfVisible(items[i])) {
+                            return JSON.stringify({ found: true });
+                        }
+                    }
+                    for (var s = 0; s < items.length; s++) {
+                        var nickSub = items[s].querySelector(nickSel);
+                        var txtSub = nickSub ? (nickSub.textContent || nickSub.innerText || '').trim() : '';
+                        if (txtSub && txtSub.indexOf(targetName) !== -1 && clickIfVisible(items[s])) {
                             return JSON.stringify({ found: true });
                         }
                     }

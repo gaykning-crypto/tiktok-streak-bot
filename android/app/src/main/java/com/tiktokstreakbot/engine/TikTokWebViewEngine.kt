@@ -45,14 +45,11 @@ class TikTokWebViewEngine(
                 return@withOffscreenWebView FetchResult.Error("Page load failed")
             }
 
-            if (isRedirectedToLogin(webView)) {
-                sessionStore.markSessionExpired()
+            if (!verifyAuthenticatedAndWaitForList(webView)) {
                 onLog("✗ TikTok session expired. Tap RE-LOGIN to sign in again.")
                 return@withOffscreenWebView FetchResult.SessionExpired
             }
 
-            sessionStore.markAuthenticated()
-            waitForConversationList(webView)
             val raw = evalJs(webView, TikTokDomScripts.SCRIPT_SCRAPE_CONVERSATIONS)
             val list = DomScriptParser.parseConversationsJson(raw)
             if (list.isEmpty()) {
@@ -95,14 +92,10 @@ class TikTokWebViewEngine(
                 return@withOffscreenWebView DispatchResult(networkError = true)
             }
 
-            if (isRedirectedToLogin(webView)) {
-                sessionStore.markSessionExpired()
+            if (!verifyAuthenticatedAndWaitForList(webView)) {
                 onLog("✗ TikTok session expired. Redirected to login — tap RE-LOGIN.")
                 return@withOffscreenWebView DispatchResult(sessionExpired = true)
             }
-
-            sessionStore.markAuthenticated()
-            waitForConversationList(webView)
 
             val batchSequentialMsg = if (isSequential) configStore.getNextMessage() else null
             var sent = 0
@@ -169,14 +162,10 @@ class TikTokWebViewEngine(
             return@withOffscreenWebView false
         }
 
-        if (isRedirectedToLogin(webView)) {
-            sessionStore.markSessionExpired()
+        if (!verifyAuthenticatedAndWaitForList(webView)) {
             onLog("[TEST] ✗ Session expired. Tap RE-LOGIN to authenticate.")
             return@withOffscreenWebView false
         }
-
-        sessionStore.markAuthenticated()
-        waitForConversationList(webView)
 
         val selected = findAndClickConversation(webView, userId, label)
         if (!selected) {
@@ -220,6 +209,15 @@ class TikTokWebViewEngine(
             return true
         }
 
+        evalJs(webView, TikTokDomScripts.scriptResetConversationScroll())
+        delay(250)
+        if (DomScriptParser.parseSelectResult(
+                evalJs(webView, TikTokDomScripts.scriptSelectConversation(userId, name))
+            )
+        ) {
+            return true
+        }
+
         for (step in 1..maxScrolls) {
             evalJs(webView, TikTokDomScripts.scriptScrollConversationList(350))
             delay(400)
@@ -234,11 +232,29 @@ class TikTokWebViewEngine(
         return false
     }
 
-    private suspend fun isRedirectedToLogin(webView: WebView): Boolean {
+    private suspend fun verifyAuthenticatedAndWaitForList(webView: WebView): Boolean {
         val currentUrl = withContext(Dispatchers.Main) { webView.url.orEmpty().lowercase() }
-        if (currentUrl.contains("login")) return true
-        val check = DomScriptParser.parseLoginCheck(evalJs(webView, TikTokDomScripts.SCRIPT_CHECK_LOGIN_STATE))
-        return check.onLoginPage
+        if (currentUrl.contains("login")) {
+            sessionStore.markSessionExpired()
+            return false
+        }
+
+        val check = DomScriptParser.parseLoginCheck(
+            evalJs(webView, TikTokDomScripts.SCRIPT_CHECK_LOGIN_STATE)
+        )
+        if (check.onLoginPage) {
+            sessionStore.markSessionExpired()
+            return false
+        }
+
+        if (check.hasPositiveSignal) {
+            sessionStore.markAuthenticated()
+        }
+        val listReady = waitForConversationList(webView)
+        if (!check.hasPositiveSignal && listReady) {
+            sessionStore.markAuthenticated()
+        }
+        return true
     }
 
     private suspend fun waitForConversationList(webView: WebView, timeoutMs: Long = 15_000L): Boolean {

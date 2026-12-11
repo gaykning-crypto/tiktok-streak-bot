@@ -92,5 +92,9 @@ class DomScriptParserTest {
         val selectScript = TikTokDomScripts.scriptSelectConversation("id\"1", "Alice's Chat")
         assertTrue(selectScript.contains(JSONObject.quote("id\"1")))
         assertTrue(selectScript.contains(JSONObject.quote("Alice's Chat")))
+
+        val exactIdx = selectScript.indexOf("txt === targetName")
+        val subIdx = selectScript.indexOf("indexOf(targetName)")
+        assertTrue(exactIdx in 0 until subIdx)
     }
 }
