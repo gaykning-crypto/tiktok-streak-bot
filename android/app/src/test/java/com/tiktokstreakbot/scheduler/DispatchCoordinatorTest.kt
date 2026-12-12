@@ -50,9 +50,25 @@ class DispatchCoordinatorTest {
         var sessionExpiredCount = 0
         var completeCount = 0
         var exhaustedCount = 0
+        var lastCompleteResult: DispatchResult? = null
+        var lastExhaustedFailed: List<String> = emptyList()
+        var lastExhaustedSent: List<String> = emptyList()
+        var lastExhaustedUncertain: List<String> = emptyList()
         override fun notifySessionExpired() { sessionExpiredCount++ }
-        override fun notifyDispatchComplete(sentCount: Int, failedCount: Int) { completeCount++ }
-        override fun notifyRetriesExhausted() { exhaustedCount++ }
+        override fun notifyDispatchComplete(result: DispatchResult) {
+            completeCount++
+            lastCompleteResult = result
+        }
+        override fun notifyRetriesExhausted(
+            failedNames: List<String>,
+            sentNames: List<String>,
+            uncertainNames: List<String>
+        ) {
+            exhaustedCount++
+            lastExhaustedFailed = failedNames
+            lastExhaustedSent = sentNames
+            lastExhaustedUncertain = uncertainNames
+        }
     }
 
     private class FakeEngine(
@@ -125,6 +141,8 @@ class DispatchCoordinatorTest {
 
         coordinator.runDispatch(force = false, triggerSource = "retry", retryAttempt = 5)
         assertEquals(1, notifier.exhaustedCount)
+        assertEquals(listOf("Alice"), notifier.lastExhaustedFailed)
+        assertTrue(notifier.lastExhaustedSent.isEmpty())
         assertEquals(listOf(1), alarms.scheduledRetries)
     }
 
@@ -698,5 +716,98 @@ class DispatchCoordinatorTest {
         assertTrue(alarms.scheduledRetries.isEmpty())
         assertTrue(alarms.cancelledRetry)
         assertNull(config.getConfig().schedule.lastRolloverDoneDay)
+    }
+
+    @Test
+    fun retryCompletionMergesEarlierSentFriendsIntoCompletionNotification() = runTest {
+        val fixedNow = ZonedDateTime.of(2026, 12, 13, 0, 5, 0, 0, ZoneId.of("UTC"))
+        val config = ConfigStore(File(tempFolder.root, "config.json")).apply {
+            mergeFetchedConversations(
+                listOf(
+                    ConversationSummary("u1", "Sillaphat"),
+                    ConversationSummary("u2", "PurinS.")
+                )
+            )
+            setFriendEnabled("u1", true)
+            setFriendEnabled("u2", true)
+            // Friend #1 succeeded on attempt 0
+            recordStreakSent("u1", fixedNow.minusMinutes(1).toLocalDateTime())
+        }
+        val logs = ActivityLogStore(File(tempFolder.root, "log.json"))
+        val alarms = FakeAlarmScheduler()
+        val notifier = FakeNotifier()
+        val engine = FakeEngine(
+            dispatchOutcome = DispatchResult(
+                sentCount = 1,
+                skippedCount = 1,
+                sentNames = listOf("PurinS.")
+            ),
+            onDispatchHook = { config.recordStreakSent("u2", fixedNow.toLocalDateTime()) }
+        )
+
+        val coordinator = DispatchCoordinator(
+            configStore = config,
+            logStore = logs,
+            engine = engine,
+            alarmScheduler = alarms,
+            connectivity = object : ConnectivityPort { override fun isOnline() = true },
+            notifier = notifier,
+            clock = { fixedNow }
+        )
+
+        coordinator.runDispatch(force = false, triggerSource = "retry", retryAttempt = 1)
+        assertEquals(1, notifier.completeCount)
+        val summary = notifier.lastCompleteResult!!
+        assertEquals(2, summary.sentCount)
+        assertEquals(0, summary.failedCount)
+        assertEquals(listOf("Sillaphat", "PurinS."), summary.sentNames)
+    }
+
+    @Test
+    fun uncertainCompletionPassesExactSentAndUncertainNamesToNotifier() = runTest {
+        val fixedNow = ZonedDateTime.of(2026, 12, 13, 0, 4, 0, 0, ZoneId.of("UTC"))
+        val config = ConfigStore(File(tempFolder.root, "config.json")).apply {
+            mergeFetchedConversations(
+                listOf(
+                    ConversationSummary("u1", "Sillaphat"),
+                    ConversationSummary("u2", "PurinS.")
+                )
+            )
+            setFriendEnabled("u1", true)
+            setFriendEnabled("u2", true)
+        }
+        val logs = ActivityLogStore(File(tempFolder.root, "log.json"))
+        val alarms = FakeAlarmScheduler()
+        val notifier = FakeNotifier()
+        val engine = FakeEngine(
+            dispatchOutcome = DispatchResult(
+                sentCount = 1,
+                failedCount = 1,
+                uncertainSendCount = 1,
+                sentNames = listOf("Sillaphat"),
+                uncertainNames = listOf("PurinS.")
+            ),
+            onDispatchHook = {
+                config.recordStreakSent("u1", fixedNow.toLocalDateTime())
+                config.markSendUncertain("u2", fixedNow.toLocalDateTime())
+            }
+        )
+
+        val coordinator = DispatchCoordinator(
+            configStore = config,
+            logStore = logs,
+            engine = engine,
+            alarmScheduler = alarms,
+            connectivity = object : ConnectivityPort { override fun isOnline() = true },
+            notifier = notifier,
+            clock = { fixedNow }
+        )
+
+        coordinator.runDispatch(force = false, triggerSource = "rollover")
+        assertEquals(1, notifier.completeCount)
+        val summary = notifier.lastCompleteResult!!
+        assertEquals(listOf("Sillaphat"), summary.sentNames)
+        assertEquals(listOf("PurinS."), summary.uncertainNames)
+        assertTrue(summary.failedNames.isEmpty())
     }
 }

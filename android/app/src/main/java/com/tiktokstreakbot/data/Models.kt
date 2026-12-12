@@ -76,7 +76,10 @@ data class DispatchResult(
     val skippedCount: Int = 0,
     val uncertainSendCount: Int = 0,
     val sessionExpired: Boolean = false,
-    val networkError: Boolean = false
+    val networkError: Boolean = false,
+    val sentNames: List<String> = emptyList(),
+    val failedNames: List<String> = emptyList(),
+    val uncertainNames: List<String> = emptyList()
 )
 
 sealed class FetchResult {

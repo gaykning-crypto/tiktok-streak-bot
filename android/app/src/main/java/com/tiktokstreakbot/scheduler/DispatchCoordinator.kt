@@ -28,8 +28,12 @@ interface ConnectivityPort {
 
 interface AlertNotifierPort {
     fun notifySessionExpired()
-    fun notifyDispatchComplete(sentCount: Int, failedCount: Int)
-    fun notifyRetriesExhausted()
+    fun notifyDispatchComplete(result: DispatchResult)
+    fun notifyRetriesExhausted(
+        failedNames: List<String> = emptyList(),
+        sentNames: List<String> = emptyList(),
+        uncertainNames: List<String> = emptyList()
+    )
 }
 
 class DispatchCoordinator(
@@ -90,7 +94,7 @@ class DispatchCoordinator(
 
             if (!connectivity.isOnline()) {
                 logStore.append("✗ Device appears offline.")
-                handleRetry(retryAttempt, force)
+                handleRetry(retryAttempt, force, startToday)
                 return DispatchResult(networkError = true)
             }
 
@@ -148,14 +152,15 @@ class DispatchCoordinator(
             }
 
             if ((result.networkError || retryablePending) && !force) {
-                handleRetry(retryAttempt, force = false)
+                handleRetry(retryAttempt, force = false, today = today)
             } else {
                 alarmScheduler.cancelRetry()
                 if (stillPending && !retryablePending && !result.networkError && !force) {
                     logStore.append("Skipped automatic retry for unconfirmed send(s) to prevent duplicate messages.")
                 }
                 if (result.sentCount > 0 || result.failedCount > 0) {
-                    notifier.notifyDispatchComplete(result.sentCount, result.failedCount)
+                    val notifResult = buildCompletionSummary(result, retryAttempt, force, today)
+                    notifier.notifyDispatchComplete(notifResult)
                 }
             }
 
@@ -219,7 +224,42 @@ class DispatchCoordinator(
         }
     }
 
-    private fun handleRetry(currentAttempt: Int, force: Boolean) {
+    private fun buildCompletionSummary(
+        result: DispatchResult,
+        retryAttempt: Int,
+        force: Boolean,
+        today: String
+    ): DispatchResult {
+        if (retryAttempt <= 0 || force) return result
+        val enabledFriends = configStore.getConfig().friends.values.filter { it.enabled }
+        val sentMerged = LinkedHashSet<String>().apply {
+            enabledFriends.filter { (it.lastSent ?: "").startsWith(today) }.forEach { add(it.name) }
+            addAll(result.sentNames)
+        }.toList()
+        val uncertainMerged = LinkedHashSet<String>().apply {
+            enabledFriends.filter {
+                !(it.lastSent ?: "").startsWith(today) && it.lastUncertainDate == today
+            }.forEach { add(it.name) }
+            addAll(result.uncertainNames)
+        }.toList()
+        val failedFiltered = result.failedNames.filterNot { it in sentMerged || it in uncertainMerged }
+        val sentCount = maxOf(result.sentCount, sentMerged.size)
+        val uncertainCount = maxOf(result.uncertainSendCount, uncertainMerged.size)
+        val definiteFailed = maxOf(
+            (result.failedCount - result.uncertainSendCount).coerceAtLeast(0),
+            failedFiltered.size
+        )
+        return result.copy(
+            sentCount = sentCount,
+            failedCount = definiteFailed + uncertainCount,
+            uncertainSendCount = uncertainCount,
+            sentNames = sentMerged,
+            failedNames = failedFiltered,
+            uncertainNames = uncertainMerged
+        )
+    }
+
+    private fun handleRetry(currentAttempt: Int, force: Boolean, today: String) {
         if (force) return
         val nextAttempt = currentAttempt + 1
         if (nextAttempt <= MAX_RETRIES) {
@@ -228,7 +268,21 @@ class DispatchCoordinator(
         } else {
             alarmScheduler.cancelRetry()
             logStore.append("✗ All $MAX_RETRIES retries exhausted. Will try again at next schedule.")
-            notifier.notifyRetriesExhausted()
+            val enabledFriends = configStore.getConfig().friends.values.filter { it.enabled }
+            val sentToday = enabledFriends
+                .filter { (it.lastSent ?: "").startsWith(today) }
+                .map { it.name }
+            val uncertainToday = enabledFriends
+                .filter { !(it.lastSent ?: "").startsWith(today) && it.lastUncertainDate == today }
+                .map { it.name }
+            val failedToday = enabledFriends
+                .filter { !(it.lastSent ?: "").startsWith(today) && it.lastUncertainDate != today }
+                .map { it.name }
+            notifier.notifyRetriesExhausted(
+                failedNames = failedToday,
+                sentNames = sentToday,
+                uncertainNames = uncertainToday
+            )
         }
     }
 

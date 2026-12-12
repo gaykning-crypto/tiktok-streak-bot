@@ -721,8 +721,15 @@ object TikTokDomScripts {
                     return JSON.stringify({ ok: false, detail: "input-not-found" });
                 }
 
-                selectAllInEditor(box);
-                try { document.execCommand('delete', false, null); } catch (e) {}
+                if (readEditorText(box).length > 0) {
+                    selectAllInEditor(box);
+                    try { document.execCommand('delete', false, null); } catch (e) {}
+                } else {
+                    try {
+                        box.click();
+                        box.focus();
+                    } catch (e) {}
+                }
 
                 var dispatched = false;
                 try {
@@ -901,20 +908,79 @@ object TikTokDomScripts {
                 if (!expected) return JSON.stringify({ count: 0, totalNodes: 0 });
                 var box = findEditorBox();
                 var composerRoot = box ? (box.closest ? (box.closest("[data-e2e='dm-new-input-editor'], [data-e2e='chat-input']") || box) : box) : null;
+                var composerRect = (composerRoot && composerRoot.getBoundingClientRect) ? composerRoot.getBoundingClientRect() : null;
                 var leftList = findConversationScrollList();
+                var leftRect = (leftList && leftList.getBoundingClientRect) ? leftList.getBoundingClientRect() : null;
+                var hasLeftSidebar = !!(leftRect && leftRect.width > 80 && leftRect.right < 700);
 
+                // Tier 1: Explicit right-hand message list / chat pane selectors
                 var scope = null;
-                var cur = composerRoot ? composerRoot.parentElement : null;
-                while (cur && cur !== document.body && cur !== document.documentElement) {
-                    if (leftList && cur.contains(leftList)) break;
-                    var r = cur.getBoundingClientRect ? cur.getBoundingClientRect() : null;
-                    if (r && r.width >= 300 && r.height >= 250) {
-                        scope = cur;
+                var geometryFilter = false;
+                var paneSels = [
+                    "[data-e2e='chat-message-list']",
+                    "[data-e2e='dm-message-list']",
+                    "[data-e2e='chat-room-content']",
+                    "[class*='DivChatMain']",
+                    "[class*='DivMessageList']",
+                    "[class*='DivChatContent']",
+                    "[class*='DivChatBox']",
+                    "[class*='ChatMain']",
+                    "[class*='MessageList']"
+                ];
+                for (var p = 0; p < paneSels.length && !scope; p++) {
+                    var cands = document.querySelectorAll(paneSels[p]);
+                    for (var c = 0; c < cands.length; c++) {
+                        var cand = cands[c];
+                        if (!cand) continue;
+                        if (leftList && (cand.contains(leftList) || leftList.contains(cand))) continue;
+                        if (composerRoot && composerRoot.contains(cand)) continue;
+                        if (!isElementVisiblyRendered(cand, null)) continue;
+                        var cr = cand.getBoundingClientRect ? cand.getBoundingClientRect() : null;
+                        if (!cr || cr.width < 200 || cr.height < 120) continue;
+                        if (hasLeftSidebar && cr.left < leftRect.right - 24) continue;
+                        scope = cand;
+                        break;
                     }
-                    cur = cur.parentElement;
                 }
 
-                if (!scope || (leftList && scope.contains(leftList))) {
+                // Tier 2: Ancestor walk up from composerRoot, stopping strictly before leftList
+                var sharedRoot = null;
+                if (!scope) {
+                    var cur = composerRoot ? composerRoot.parentElement : null;
+                    while (cur && cur !== document.body && cur !== document.documentElement) {
+                        if (leftList && cur.contains(leftList)) {
+                            sharedRoot = cur;
+                            break;
+                        }
+                        var r = cur.getBoundingClientRect ? cur.getBoundingClientRect() : null;
+                        if (r && r.width >= 250 && r.height >= 180) {
+                            scope = cur;
+                        }
+                        cur = cur.parentElement;
+                    }
+                }
+
+                // Tier 3: Geometry-isolated right-column fallback when left sidebar bounds are known
+                if (!scope && hasLeftSidebar) {
+                    var fallbackRoot = sharedRoot || document.querySelector('main');
+                    if (!fallbackRoot && leftList) {
+                        var up = leftList.parentElement;
+                        while (up && up !== document.documentElement) {
+                            var ur = up.getBoundingClientRect ? up.getBoundingClientRect() : null;
+                            if (ur && ur.right > leftRect.right + 120) {
+                                fallbackRoot = up;
+                                break;
+                            }
+                            up = up.parentElement;
+                        }
+                    }
+                    if (fallbackRoot) {
+                        scope = fallbackRoot;
+                        geometryFilter = true;
+                    }
+                }
+
+                if (!scope || (!geometryFilter && leftList && scope.contains(leftList))) {
                     return JSON.stringify({ count: -1, totalNodes: -1 });
                 }
 
@@ -927,6 +993,11 @@ object TikTokDomScripts {
                     if (leftList && (leftList.contains(n) || n.contains(leftList))) continue;
                     if (n.closest && n.closest("header, nav, button, [data-e2e='chat-room-header'], [data-e2e='dm-chat-header'], [class*='DivChatHeader']")) continue;
                     if (!isElementVisiblyRendered(n, scope)) continue;
+                    if (geometryFilter) {
+                        var nr = n.getBoundingClientRect ? n.getBoundingClientRect() : null;
+                        if (!nr || nr.left < leftRect.right - 4) continue;
+                        if (composerRect && composerRect.top > 0 && nr.bottom > composerRect.top + 8) continue;
+                    }
                     totalNodes++;
                     var t = normalizeText(extractNodeTextWithImg(n, false));
                     if (t === expected) {

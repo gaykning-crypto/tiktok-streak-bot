@@ -19,11 +19,11 @@ android {
     namespace = "com.tiktokstreakbot"
     compileSdk = 35
 
-    val rawVersionName = (System.getenv("APP_VERSION_NAME") ?: "1.4.0")
+    val rawVersionName = (System.getenv("APP_VERSION_NAME") ?: "1.4.1")
         .trim()
         .removePrefix("v")
         .removePrefix("V")
-        .ifEmpty { "1.4.0" }
+        .ifEmpty { "1.4.1" }
     val versionParts = rawVersionName.substringBefore("-").split(".").mapNotNull { it.toIntOrNull() }
     val computedVersionCode = if (versionParts.isNotEmpty()) {
         val major = versionParts.getOrElse(0) { 1 }
@@ -31,7 +31,7 @@ android {
         val patch = versionParts.getOrElse(2) { 0 }
         (major * 10000 + minor * 100 + patch).coerceAtLeast(1)
     } else {
-        10400
+        10401
     }
 
     defaultConfig {

@@ -173,8 +173,12 @@ class TikTokWebViewEngine(
         var sent = 0
         var failed = 0
         var uncertain = 0
+        val sentNames = mutableListOf<String>()
+        val failedNames = mutableListOf<String>()
+        val uncertainNames = mutableListOf<String>()
         val skipped = enabled.size - pending.size
         var activeSendTriggered = false
+        var activeTargetName: String? = null
 
         return try {
             withOffscreenWebView { webView ->
@@ -207,6 +211,7 @@ class TikTokWebViewEngine(
                     }
                     val msg = batchSequentialMsg ?: configStore.getNextMessage()
                     onLog("${logPrefix}Sending '$msg' to ${target.name}...")
+                    activeTargetName = target.name
 
                     val outcome = sendMessageInOpenPage(
                         webView = webView,
@@ -220,13 +225,21 @@ class TikTokWebViewEngine(
                         onSendTriggerAborted = { activeSendTriggered = false }
                     )
                     activeSendTriggered = false
+                    activeTargetName = null
 
                     when (outcome) {
-                        SendOutcome.SENT -> sent++
-                        SendOutcome.FAILED_SAFE_TO_RETRY -> failed++
+                        SendOutcome.SENT -> {
+                            sent++
+                            sentNames.add(target.name)
+                        }
+                        SendOutcome.FAILED_SAFE_TO_RETRY -> {
+                            failed++
+                            failedNames.add(target.name)
+                        }
                         SendOutcome.UNCERTAIN_AFTER_TRIGGER -> {
                             failed++
                             uncertain++
+                            uncertainNames.add(target.name)
                         }
                     }
                 }
@@ -237,13 +250,20 @@ class TikTokWebViewEngine(
                     skippedCount = skipped,
                     uncertainSendCount = uncertain,
                     sessionExpired = false,
-                    networkError = false
+                    networkError = false,
+                    sentNames = sentNames.toList(),
+                    failedNames = failedNames.toList(),
+                    uncertainNames = uncertainNames.toList()
                 )
             }
         } catch (_: TimeoutCancellationException) {
             if (activeSendTriggered) {
                 failed++
                 uncertain++
+                activeTargetName?.let { uncertainNames.add(it) }
+            } else if (activeTargetName != null) {
+                failed++
+                failedNames.add(activeTargetName!!)
             }
             onLog("${logPrefix}✗ Streak dispatch timed out after 180s.")
             DispatchResult(
@@ -251,7 +271,10 @@ class TikTokWebViewEngine(
                 failedCount = failed,
                 skippedCount = skipped,
                 uncertainSendCount = uncertain,
-                networkError = true
+                networkError = true,
+                sentNames = sentNames.toList(),
+                failedNames = failedNames.toList(),
+                uncertainNames = uncertainNames.toList()
             )
         }
     }
@@ -384,21 +407,29 @@ class TikTokWebViewEngine(
             return SendOutcome.FAILED_SAFE_TO_RETRY
         }
 
-        // Step 1a: Paste and wait 250ms so React 18 / Draft.js / Lexical commits before fail-closed check
+        // Give React / Draft.js a brief moment to finish resetting composer state after chat switch
+        delay(350)
+
+        // Step 1a: Focus composer first so Draft.js attaches SelectionState, then try paste (up to 2 attempts)
         var insertDetail = "none"
         var hasText = false
-        val pasteRes = DomScriptParser.parseTypeAndSendResult(
-            evalJs(webView, TikTokDomScripts.scriptInsertViaPaste(message))
-        )
-        delay(250)
-        val afterPaste = DomScriptParser.parseComposerTextResult(
-            evalJs(webView, TikTokDomScripts.scriptCheckComposerHasText(message))
-        )
-        if (afterPaste.present) {
-            hasText = true
-            insertDetail = pasteRes.detail
-        } else {
-            insertDetail = "${pasteRes.detail}/${afterPaste.detail}"
+        for (pasteAttempt in 1..2) {
+            evalJs(webView, TikTokDomScripts.SCRIPT_FOCUS_COMPOSER)
+            delay(if (pasteAttempt == 1) 120L else 220L)
+            val pasteRes = DomScriptParser.parseTypeAndSendResult(
+                evalJs(webView, TikTokDomScripts.scriptInsertViaPaste(message))
+            )
+            delay(350)
+            val afterPaste = DomScriptParser.parseComposerTextResult(
+                evalJs(webView, TikTokDomScripts.scriptCheckComposerHasText(message))
+            )
+            if (afterPaste.present) {
+                hasText = true
+                insertDetail = if (pasteAttempt == 1) pasteRes.detail else "${pasteRes.detail}#2"
+                break
+            } else {
+                insertDetail = "${pasteRes.detail}/${afterPaste.detail}"
+            }
         }
 
         // Step 1b-1: ONLY if paste did not populate composer, try execCommand('insertText') alone

@@ -318,6 +318,7 @@ class DomScriptParserTest {
 
         // A-H3: Split paste / execCommand / beforeinput scripts
         assertTrue(TikTokDomScripts.scriptInsertViaPaste("🔥").contains("ClipboardEvent('paste'"))
+        assertTrue(TikTokDomScripts.scriptInsertViaPaste("🔥").contains("readEditorText(box).length > 0"))
         assertFalse(TikTokDomScripts.scriptInsertViaPaste("🔥").contains("execCommand('insertText'"))
         assertTrue(TikTokDomScripts.scriptInsertViaExecCommand("🔥").contains("execCommand('insertText'"))
         assertFalse(TikTokDomScripts.scriptInsertViaExecCommand("🔥").contains("beforeinput"))
@@ -327,6 +328,9 @@ class DomScriptParserTest {
         val bubbleScript = TikTokDomScripts.scriptCountChatMessageMatches("🔥")
         assertTrue(bubbleScript.contains("composerRoot"))
         assertTrue(bubbleScript.contains("extractNodeTextWithImg"))
+        assertTrue(bubbleScript.contains("DivChatMain"))
+        assertTrue(bubbleScript.contains("hasLeftSidebar"))
+        assertTrue(bubbleScript.contains("geometryFilter"))
         assertTrue(bubbleScript.contains("count: -1"))
         assertFalse(bubbleScript.contains("var scope = document.body"))
     }
