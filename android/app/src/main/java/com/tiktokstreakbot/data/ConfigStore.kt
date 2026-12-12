@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
 import java.time.Duration
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
@@ -24,15 +25,22 @@ class ConfigStore(private val configFile: File) {
     fun getConfig(): AppConfig = synchronized(lock) { _configFlow.value }
 
     fun load(): AppConfig = synchronized(lock) {
-        if (!configFile.exists()) {
+        val bakFile = File(configFile.parentFile, "${configFile.name}.bak")
+        if (!configFile.exists() && !bakFile.exists()) {
             val fresh = AppConfig()
             _configFlow.value = fresh
             saveUnlocked(fresh)
             return fresh
         }
-        val parsed = try {
+        val parsed = runCatching {
             parseJson(JSONObject(configFile.readText(Charsets.UTF_8)))
-        } catch (_: Exception) {
+        }.recoverCatching {
+            if (bakFile.exists()) {
+                parseJson(JSONObject(bakFile.readText(Charsets.UTF_8)))
+            } else {
+                throw it
+            }
+        }.getOrElse {
             val fresh = AppConfig()
             saveUnlocked(fresh)
             fresh
@@ -125,7 +133,9 @@ class ConfigStore(private val configFile: File) {
         conversations: List<ConversationSummary>,
         now: LocalDateTime = LocalDateTime.now()
     ) = synchronized(lock) {
-        if (conversations.isEmpty()) return
+        val valid = conversations.filter { it.id.isNotBlank() && !isDisallowedName(it.name.trim()) }
+        if (valid.isEmpty()) return
+
         val current = _configFlow.value
         val existing = current.friends
         val merged = LinkedHashMap<String, FriendTarget>()
@@ -137,23 +147,48 @@ class ConfigStore(private val configFile: File) {
             }
         }
 
-        for (conv in conversations) {
+        val validNameCounts = HashMap<String, Int>()
+        for (conv in valid) {
+            val norm = conv.name.trim().lowercase()
+            validNameCounts[norm] = (validNameCounts[norm] ?: 0) + 1
+        }
+        val existingLegacyByName = HashMap<String, MutableList<Map.Entry<String, FriendTarget>>>()
+        for (entry in existing.entries) {
+            if (entry.key.startsWith("chat_") || entry.key.startsWith("contact_")) {
+                val norm = entry.value.name.trim().lowercase()
+                existingLegacyByName.getOrPut(norm) { ArrayList() }.add(entry)
+            }
+        }
+
+        for (conv in valid) {
             val cleanName = conv.name.trim()
-            if (conv.id.isBlank() || isDisallowedName(cleanName)) continue
+            val normName = cleanName.lowercase()
             val cleanPreview = conv.lastMessagePreview?.trim()?.ifEmpty { null }
             var prev = existing[conv.id]
-            if (prev == null) {
-                // Migrate legacy fallback ID (chat_* / contact_*) with identical name so one friend is never duplicated
-                val legacyEntry = merged.entries.firstOrNull { (oldId, oldTarget) ->
-                    oldId != conv.id &&
-                        (oldId.startsWith("chat_") || oldId.startsWith("contact_")) &&
-                        oldTarget.name.trim().equals(cleanName, ignoreCase = true)
-                }
-                if (legacyEntry != null) {
-                    prev = legacyEntry.value
-                    merged.remove(legacyEntry.key)
+
+            // Unambiguous legacy fallback ID migration (handles both brand-new real ID and pre-existing duplicate)
+            val isRealId = !(conv.id.startsWith("chat_") || conv.id.startsWith("contact_"))
+            val legacyCandidates = existingLegacyByName[normName].orEmpty().filter { it.key != conv.id }
+            if (isRealId && validNameCounts[normName] == 1 && legacyCandidates.size == 1) {
+                val legacy = legacyCandidates.first()
+                merged.remove(legacy.key)
+                prev = if (prev == null) {
+                    legacy.value
+                } else {
+                    val bestSent = listOfNotNull(prev.lastSent, legacy.value.lastSent).maxOrNull()
+                    prev.copy(
+                        enabled = prev.enabled || legacy.value.enabled,
+                        lastSent = bestSent,
+                        streakCount = maxOf(prev.streakCount, legacy.value.streakCount),
+                        lastMessagePreview = prev.lastMessagePreview ?: legacy.value.lastMessagePreview,
+                        lastStatus = prev.lastStatus ?: legacy.value.lastStatus,
+                        lastStatusOk = prev.lastStatusOk ?: legacy.value.lastStatusOk,
+                        lastStatusDate = prev.lastStatusDate ?: legacy.value.lastStatusDate,
+                        lastUncertainDate = listOfNotNull(prev.lastUncertainDate, legacy.value.lastUncertainDate).maxOrNull()
+                    )
                 }
             }
+
             merged[conv.id] = if (prev != null) {
                 prev.copy(
                     id = conv.id,
@@ -170,15 +205,13 @@ class ConfigStore(private val configFile: File) {
             }
         }
 
-        if (merged.isNotEmpty()) {
-            val syncedAt = now.format(DateTimeFormatter.ISO_LOCAL_DATE_TIME)
-            commitUnlocked(
-                current.copy(
-                    schedule = current.schedule.copy(lastInboxSync = syncedAt),
-                    friends = merged
-                )
+        val syncedAt = now.format(DateTimeFormatter.ISO_LOCAL_DATE_TIME)
+        commitUnlocked(
+            current.copy(
+                schedule = current.schedule.copy(lastInboxSync = syncedAt),
+                friends = merged
             )
-        }
+        )
     }
 
     fun setFriendEnabled(userId: String, enabled: Boolean) = synchronized(lock) {
@@ -204,14 +237,25 @@ class ConfigStore(private val configFile: File) {
         val existing = current.friends[userId] ?: return
         val hhmm = now.format(DateTimeFormatter.ofPattern("HH:mm"))
         val today = now.format(DateTimeFormatter.ISO_LOCAL_DATE)
+        val alreadySentToday = (existing.lastSent ?: "").startsWith(today)
         val updatedFriends = LinkedHashMap(current.friends)
         updatedFriends[userId] = existing.copy(
             lastSent = now.format(DateTimeFormatter.ISO_LOCAL_DATE_TIME),
-            streakCount = existing.streakCount + 1,
+            streakCount = if (alreadySentToday) existing.streakCount else existing.streakCount + 1,
             lastStatus = "✓ Sent · $hhmm",
             lastStatusOk = true,
-            lastStatusDate = today
+            lastStatusDate = today,
+            lastUncertainDate = null
         )
+        commitUnlocked(current.copy(friends = updatedFriends))
+    }
+
+    fun markSendUncertain(userId: String, now: LocalDateTime = LocalDateTime.now()) = synchronized(lock) {
+        val current = _configFlow.value
+        val existing = current.friends[userId] ?: return
+        val today = now.format(DateTimeFormatter.ISO_LOCAL_DATE)
+        val updatedFriends = LinkedHashMap(current.friends)
+        updatedFriends[userId] = existing.copy(lastUncertainDate = today)
         commitUnlocked(current.copy(friends = updatedFriends))
     }
 
@@ -221,12 +265,14 @@ class ConfigStore(private val configFile: File) {
         isTest: Boolean,
         sentMessage: String = "",
         failureReason: String = "",
+        uncertain: Boolean = false,
         now: LocalDateTime = LocalDateTime.now()
     ) = synchronized(lock) {
         val current = _configFlow.value
         val existing = current.friends[userId] ?: return
         val hhmm = now.format(DateTimeFormatter.ofPattern("HH:mm"))
         val today = now.format(DateTimeFormatter.ISO_LOCAL_DATE)
+        val alreadySentToday = (existing.lastSent ?: "").startsWith(today)
         val updatedFriends = LinkedHashMap(current.friends)
         updatedFriends[userId] = if (ok) {
             val label = if (isTest) "✓ Test sent · $hhmm" else "✓ Sent · $hhmm"
@@ -234,11 +280,12 @@ class ConfigStore(private val configFile: File) {
                 ?: existing.lastMessagePreview
             existing.copy(
                 lastSent = now.format(DateTimeFormatter.ISO_LOCAL_DATE_TIME),
-                streakCount = existing.streakCount + 1,
+                streakCount = if (alreadySentToday) existing.streakCount else existing.streakCount + 1,
                 lastMessagePreview = preview,
                 lastStatus = label,
                 lastStatusOk = true,
-                lastStatusDate = today
+                lastStatusDate = today,
+                lastUncertainDate = null
             )
         } else {
             val reasonPart = failureReason.trim().takeIf { it.isNotEmpty() }?.let { " ($it)" } ?: ""
@@ -246,7 +293,8 @@ class ConfigStore(private val configFile: File) {
             existing.copy(
                 lastStatus = label,
                 lastStatusOk = false,
-                lastStatusDate = today
+                lastStatusDate = today,
+                lastUncertainDate = if (uncertain) today else existing.lastUncertainDate
             )
         }
         commitUnlocked(current.copy(friends = updatedFriends))
@@ -255,6 +303,14 @@ class ConfigStore(private val configFile: File) {
     fun hasPendingStreaksToday(todayDateStr: String): Boolean = synchronized(lock) {
         _configFlow.value.friends.values.any { target ->
             target.enabled && !(target.lastSent ?: "").startsWith(todayDateStr)
+        }
+    }
+
+    fun hasRetryablePendingStreaksToday(todayDateStr: String): Boolean = synchronized(lock) {
+        _configFlow.value.friends.values.any { target ->
+            target.enabled &&
+                !(target.lastSent ?: "").startsWith(todayDateStr) &&
+                target.lastUncertainDate != todayDateStr
         }
     }
 
@@ -271,13 +327,25 @@ class ConfigStore(private val configFile: File) {
     }
 
     private fun saveUnlocked(config: AppConfig) {
-        configFile.parentFile?.mkdirs()
-        val payload = toJson(config).toString(2)
-        val tmpFile = File(configFile.parentFile, "${configFile.name}.tmp")
-        tmpFile.writeText(payload, Charsets.UTF_8)
-        if (!tmpFile.renameTo(configFile)) {
-            configFile.writeText(payload, Charsets.UTF_8)
-            tmpFile.delete()
+        runCatching {
+            configFile.parentFile?.mkdirs()
+            val payload = toJson(config).toString(2).toByteArray(Charsets.UTF_8)
+            val tmpFile = File(configFile.parentFile, "${configFile.name}.tmp")
+            FileOutputStream(tmpFile).use { fos ->
+                fos.write(payload)
+                fos.fd.sync()
+            }
+            val bakFile = File(configFile.parentFile, "${configFile.name}.bak")
+            if (configFile.exists()) {
+                runCatching { configFile.copyTo(bakFile, overwrite = true) }
+            }
+            if (!tmpFile.renameTo(configFile)) {
+                FileOutputStream(configFile).use { fos ->
+                    fos.write(payload)
+                    fos.fd.sync()
+                }
+                tmpFile.delete()
+            }
         }
     }
 
@@ -331,7 +399,8 @@ class ConfigStore(private val configFile: File) {
                 } else {
                     null
                 },
-                lastStatusDate = item.optNullableString("last_status_date")
+                lastStatusDate = item.optNullableString("last_status_date"),
+                lastUncertainDate = item.optNullableString("last_uncertain_date")
             )
         }
 
@@ -380,6 +449,7 @@ class ConfigStore(private val configFile: File) {
                     put("last_status", friend.lastStatus ?: JSONObject.NULL)
                     put("last_status_ok", friend.lastStatusOk ?: JSONObject.NULL)
                     put("last_status_date", friend.lastStatusDate ?: JSONObject.NULL)
+                    put("last_uncertain_date", friend.lastUncertainDate ?: JSONObject.NULL)
                 }
             )
         }

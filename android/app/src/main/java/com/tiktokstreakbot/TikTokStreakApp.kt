@@ -41,11 +41,11 @@ class TikTokStreakApp : Application() {
         webViewEngine = TikTokWebViewEngine(this, configStore, sessionStore)
 
         val connectivity = object : ConnectivityPort {
-            override fun isOnline(): Boolean {
+            override fun isOnline(): Boolean = runCatching {
                 val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-                val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
-                return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-            }
+                val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return@runCatching false
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            }.getOrDefault(false)
         }
 
         coordinator = DispatchCoordinator(
@@ -57,6 +57,6 @@ class TikTokStreakApp : Application() {
             notifier = notificationHelper
         )
 
-        alarmScheduler.rescheduleAll(configStore.getConfig())
+        runCatching { alarmScheduler.rescheduleAll(configStore.getConfig()) }
     }
 }

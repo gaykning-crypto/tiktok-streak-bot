@@ -10,18 +10,23 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.lifecycleScope
 import com.tiktokstreakbot.TikTokStreakApp
+import com.tiktokstreakbot.data.AuthState
 import com.tiktokstreakbot.engine.DomScriptParser
 import com.tiktokstreakbot.engine.TikTokDomScripts
 import kotlinx.coroutines.delay
@@ -41,6 +46,21 @@ class LoginWebViewActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
         )
         super.onCreate(savedInstanceState)
+
+        onBackPressedDispatcher.addCallback(
+            this,
+            object : OnBackPressedCallback(true) {
+                override fun handleOnBackPressed() {
+                    val wv = webView
+                    if (wv != null && wv.canGoBack()) {
+                        wv.goBack()
+                    } else {
+                        setResult(RESULT_CANCELED)
+                        finish()
+                    }
+                }
+            }
+        )
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -99,8 +119,43 @@ class LoginWebViewActivity : ComponentActivity() {
         root.addView(wv)
         setContentView(root)
 
-        wv.loadUrl(TikTokDomScripts.TIKTOK_MESSAGES_URL)
-        startLoginPolling(wv)
+        val app = application as TikTokStreakApp
+        val shouldClearCookies = intent.getBooleanExtra(EXTRA_CLEAR_COOKIES, false) ||
+            app.sessionStore.authState.value == AuthState.SESSION_EXPIRED
+
+        if (shouldClearCookies) {
+            runCatching { WebStorage.getInstance().deleteAllData() }
+            val cleared = runCatching {
+                val cm = CookieManager.getInstance()
+                cm.removeAllCookies {
+                    runCatching { cm.flush() }
+                    wv.post {
+                        if (!isFinishing && !isDestroyed) {
+                            wv.loadUrl(TikTokDomScripts.TIKTOK_MESSAGES_URL)
+                            startLoginPolling(wv)
+                        }
+                    }
+                }
+            }.isSuccess
+            if (!cleared) {
+                wv.loadUrl(TikTokDomScripts.TIKTOK_MESSAGES_URL)
+                startLoginPolling(wv)
+            }
+        } else {
+            wv.loadUrl(TikTokDomScripts.TIKTOK_MESSAGES_URL)
+            startLoginPolling(wv)
+        }
+    }
+
+    private fun createSafeLoginWebViewClient(): WebViewClient = object : WebViewClient() {
+        override fun shouldOverrideUrlLoading(
+            view: WebView?,
+            request: WebResourceRequest?
+        ): Boolean {
+            val scheme = request?.url?.scheme?.lowercase() ?: return false
+            // Allow standard http(s)/about navigations; block custom schemes (tiktok://, intent://, etc.)
+            return scheme != "http" && scheme != "https" && scheme != "about"
+        }
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -108,6 +163,11 @@ class LoginWebViewActivity : ComponentActivity() {
         target.settings.javaScriptEnabled = true
         target.settings.domStorageEnabled = true
         target.settings.databaseEnabled = true
+        target.settings.useWideViewPort = true
+        target.settings.loadWithOverviewMode = true
+        target.settings.setSupportZoom(true)
+        target.settings.builtInZoomControls = true
+        target.settings.displayZoomControls = false
         target.settings.userAgentString = TikTokDomScripts.DESKTOP_USER_AGENT
         target.settings.javaScriptCanOpenWindowsAutomatically = true
         target.settings.setSupportMultipleWindows(true)
@@ -116,7 +176,7 @@ class LoginWebViewActivity : ComponentActivity() {
         cm.setAcceptCookie(true)
         cm.setAcceptThirdPartyCookies(target, true)
 
-        target.webViewClient = WebViewClient()
+        target.webViewClient = createSafeLoginWebViewClient()
         target.webChromeClient = object : WebChromeClient() {
             override fun onCreateWindow(
                 view: WebView?,
@@ -128,32 +188,51 @@ class LoginWebViewActivity : ComponentActivity() {
                 val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
 
                 lateinit var dialogRef: AlertDialog
+                val popupHeight = (resources.displayMetrics.heightPixels * 0.75f).toInt().coerceAtLeast(480)
+                val popupContainer = FrameLayout(this@LoginWebViewActivity).apply {
+                    layoutParams = ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        popupHeight
+                    )
+                }
                 val popup = WebView(this@LoginWebViewActivity).apply {
+                    layoutParams = FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        popupHeight
+                    )
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
                     settings.databaseEnabled = true
+                    settings.useWideViewPort = true
+                    settings.loadWithOverviewMode = true
+                    settings.setSupportZoom(true)
+                    settings.builtInZoomControls = true
+                    settings.displayZoomControls = false
                     settings.javaScriptCanOpenWindowsAutomatically = true
                     settings.userAgentString = TikTokDomScripts.DESKTOP_USER_AGENT
                     isFocusable = true
                     isFocusableInTouchMode = true
                     cm.setAcceptCookie(true)
                     cm.setAcceptThirdPartyCookies(this, true)
-                    webViewClient = WebViewClient()
+                    webViewClient = createSafeLoginWebViewClient()
                     webChromeClient = object : WebChromeClient() {
                         override fun onCloseWindow(window: WebView?) {
                             dialogRef.dismiss()
                         }
                     }
                 }
+                popupContainer.addView(popup)
 
                 popupDialog?.dismiss()
                 dialogRef = AlertDialog.Builder(this@LoginWebViewActivity)
-                    .setView(popup)
+                    .setView(popupContainer)
                     .setNegativeButton("Close") { d, _ -> d.dismiss() }
                     .setOnDismissListener {
                         if (popupDialog === dialogRef) {
                             popupDialog = null
                         }
+                        runCatching { popup.webViewClient = WebViewClient() }
+                        runCatching { popup.webChromeClient = null }
                         runCatching { popup.stopLoading() }
                         runCatching { popup.loadUrl("about:blank") }
                         runCatching { (popup.parent as? ViewGroup)?.removeView(popup) }
@@ -183,7 +262,7 @@ class LoginWebViewActivity : ComponentActivity() {
                 wv.evaluateJavascript(TikTokDomScripts.SCRIPT_CHECK_LOGIN_STATE) { raw ->
                     if (loginCompleted || isFinishing || isDestroyed) return@evaluateJavascript
                     val check = DomScriptParser.parseLoginCheck(raw)
-                    if (check.hasPositiveSignal) {
+                    if (check.hasPositiveSignal && app.sessionStore.hasValidSessionCookie()) {
                         loginCompleted = true
                         popupDialog?.dismiss()
                         runCatching { CookieManager.getInstance().flush() }
@@ -197,16 +276,32 @@ class LoginWebViewActivity : ComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        runCatching { webView?.onResume() }
+    }
+
+    override fun onPause() {
+        runCatching { webView?.onPause() }
+        super.onPause()
+    }
+
     override fun onDestroy() {
         popupDialog?.dismiss()
         popupDialog = null
         webView?.let { wv ->
             runCatching { CookieManager.getInstance().flush() }
+            runCatching { wv.webViewClient = WebViewClient() }
+            runCatching { wv.webChromeClient = null }
             runCatching { wv.stopLoading() }
             runCatching { (wv.parent as? ViewGroup)?.removeView(wv) }
             runCatching { wv.destroy() }
         }
         webView = null
         super.onDestroy()
+    }
+
+    companion object {
+        const val EXTRA_CLEAR_COOKIES = "clear_cookies"
     }
 }

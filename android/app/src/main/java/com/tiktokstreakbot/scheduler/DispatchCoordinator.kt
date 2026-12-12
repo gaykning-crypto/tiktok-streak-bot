@@ -6,6 +6,7 @@ import com.tiktokstreakbot.data.ConfigStore
 import com.tiktokstreakbot.data.DispatchResult
 import com.tiktokstreakbot.data.FetchResult
 import com.tiktokstreakbot.engine.StreakEngine
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -50,7 +51,18 @@ class DispatchCoordinator(
         retryAttempt: Int = 0
     ): DispatchResult {
         if (!runningGuard.compareAndSet(false, true)) {
-            logStore.append("Dispatch already in progress — skipping overlapping $triggerSource trigger.")
+            val cfg = configStore.getConfig()
+            runCatching { alarmScheduler.rescheduleAll(cfg) }
+                .onFailure { e ->
+                    logStore.append("✗ Failed to reschedule alarms: ${e.message ?: e::class.java.simpleName}")
+                }
+            if (!force && cfg.schedule.enabled) {
+                val deferAttempt = retryAttempt.coerceAtLeast(1)
+                logStore.append("Dispatch already in progress — deferring $triggerSource trigger by 20s.")
+                runCatching { alarmScheduler.scheduleRetry(deferAttempt, BUSY_DEFER_DELAY_MS) }
+            } else {
+                logStore.append("Dispatch already in progress — skipping overlapping $triggerSource trigger.")
+            }
             return DispatchResult()
         }
         _isRunning.value = true
@@ -62,12 +74,19 @@ class DispatchCoordinator(
                 return DispatchResult()
             }
 
-            val today = clock().toLocalDate().format(DateTimeFormatter.ISO_LOCAL_DATE)
-            logStore.append("Starting streak dispatch ($triggerSource${if (retryAttempt > 0) " retry #$retryAttempt" else ""})...")
-
-            if (force) {
-                alarmScheduler.cancelRetry()
+            if (triggerSource == "rollover") {
+                val waitMs = RolloverCalculator.earlyRolloverWaitMillis(
+                    rolloverTimeHHMM = cfg.schedule.rolloverTime,
+                    now = clock()
+                )
+                if (waitMs > 0L) {
+                    logStore.append("Rollover alarm arrived early — waiting ${waitMs}ms for boundary.")
+                    delay(waitMs)
+                }
             }
+
+            val startToday = clock().toLocalDate().format(DateTimeFormatter.ISO_LOCAL_DATE)
+            logStore.append("Starting streak dispatch ($triggerSource${if (retryAttempt > 0) " retry #$retryAttempt" else ""})...")
 
             if (!connectivity.isOnline()) {
                 logStore.append("✗ Device appears offline.")
@@ -76,6 +95,10 @@ class DispatchCoordinator(
             }
 
             val isGroupTest = triggerSource == "group_test"
+            if (force && !isGroupTest) {
+                alarmScheduler.cancelRetry()
+            }
+
             val result = engine.dispatchStreaks(force = force, isTest = isGroupTest) { msg ->
                 logStore.append(msg)
             }
@@ -86,24 +109,50 @@ class DispatchCoordinator(
                 return result
             }
 
-            val stillPending = configStore.hasPendingStreaksToday(today)
+            if (isGroupTest) {
+                return result
+            }
+
+            val postNow = clock()
+            val today = postNow.toLocalDate().format(DateTimeFormatter.ISO_LOCAL_DATE)
+            val crossedMidnight = today != startToday
+            val stillPending = if (crossedMidnight) {
+                configStore.getConfig().friends.values.any { target ->
+                    target.enabled &&
+                        !(target.lastSent ?: "").startsWith(startToday) &&
+                        !(target.lastSent ?: "").startsWith(today)
+                }
+            } else {
+                configStore.hasPendingStreaksToday(today)
+            }
+            val retryablePending = if (crossedMidnight) {
+                configStore.getConfig().friends.values.any { target ->
+                    target.enabled &&
+                        !(target.lastSent ?: "").startsWith(startToday) &&
+                        !(target.lastSent ?: "").startsWith(today) &&
+                        target.lastUncertainDate != startToday &&
+                        target.lastUncertainDate != today
+                }
+            } else {
+                configStore.hasRetryablePendingStreaksToday(today)
+            }
+
             val rolloverTime = RolloverCalculator.parseTimeOrDefault(
                 configStore.getConfig().schedule.rolloverTime,
                 LocalTime.MIDNIGHT
             )
-            if (!stillPending && !clock().toLocalTime().isBefore(rolloverTime)) {
+            if (!configStore.hasPendingStreaksToday(today) && !postNow.toLocalTime().isBefore(rolloverTime)) {
                 if (configStore.getConfig().schedule.lastRolloverDoneDay != today) {
                     configStore.setLastRolloverDoneDay(today)
                 }
             }
 
-            val safeToRetry = result.networkError || (stillPending && result.uncertainSendCount == 0)
-            if (safeToRetry && !force) {
+            if ((result.networkError || retryablePending) && !force) {
                 handleRetry(retryAttempt, force = false)
             } else {
                 alarmScheduler.cancelRetry()
-                if (result.uncertainSendCount > 0 && !force) {
-                    logStore.append("Skipped automatic retry after unconfirmed send to prevent duplicate messages.")
+                if (stillPending && !retryablePending && !result.networkError && !force) {
+                    logStore.append("Skipped automatic retry for unconfirmed send(s) to prevent duplicate messages.")
                 }
                 if (result.sentCount > 0 || result.failedCount > 0) {
                     notifier.notifyDispatchComplete(result.sentCount, result.failedCount)
@@ -186,5 +235,6 @@ class DispatchCoordinator(
     companion object {
         const val MAX_RETRIES = 5
         const val RETRY_DELAY_MS = 60_000L
+        const val BUSY_DEFER_DELAY_MS = 20_000L
     }
 }

@@ -5,9 +5,15 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
 
 class UpdateCheckerTest {
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
 
     @Test
     fun parsesAndComparesSemverCorrectly() {
@@ -124,5 +130,38 @@ class UpdateCheckerTest {
         // JSON null fields handled safely
         val nullFieldsJson = """{"tag_name":null,"draft":false,"prerelease":false,"assets":null}"""
         assertNull(UpdateChecker.parseLatestReleaseJson(nullFieldsJson, "1.0.0"))
+    }
+
+    @Test
+    fun handlesSemverPrereleaseSuffixesCorrectly() {
+        assertEquals(listOf(1, 4, 0), UpdateChecker.parseVersion("1.4.0-rc1"))
+        assertEquals(listOf(1, 4, 0), UpdateChecker.parseVersion("v1.4.0-beta.2"))
+        assertNull(UpdateChecker.parseVersion("v1.4.0-"))
+
+        assertTrue(UpdateChecker.isNewerVersion("1.4.0-rc1", "v1.4.0"))
+        assertTrue(UpdateChecker.isNewerVersion("1.4.0-rc1", "v1.4.1"))
+        assertFalse(UpdateChecker.isNewerVersion("1.4.0", "v1.4.0-rc1"))
+        assertFalse(UpdateChecker.isNewerVersion("1.4.0-rc1", "v1.4.0-rc2"))
+    }
+
+    @Test
+    fun validatesDownloadIntegrityAndCleansTempOnInvalidUrl() {
+        assertFalse(UpdateChecker.isCompleteDownload(0L, 100L))
+        assertFalse(UpdateChecker.isCompleteDownload(0L, -1L))
+        assertFalse(UpdateChecker.isCompleteDownload(50L, 100L))
+        assertTrue(UpdateChecker.isCompleteDownload(100L, 100L))
+        assertTrue(UpdateChecker.isCompleteDownload(1024L, -1L))
+
+        val dest = File(tempFolder.root, "update.apk")
+        val tmp = File(tempFolder.root, "update.apk.tmp")
+        var threw = false
+        try {
+            UpdateChecker.downloadApk("https://evil.example.com/update.apk", dest)
+        } catch (_: IllegalArgumentException) {
+            threw = true
+        }
+        assertTrue(threw)
+        assertFalse(tmp.exists())
+        assertFalse(dest.exists())
     }
 }

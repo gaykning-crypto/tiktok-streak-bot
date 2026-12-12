@@ -156,7 +156,7 @@ def download_file(
     progress_cb: Optional[Callable[[int], None]] = None,
     timeout: float = 60.0,
 ) -> Path:
-    """Download a file from a trusted GitHub URL to `dest_path`, reporting percentage progress."""
+    """Atomically download a file from a trusted GitHub URL via `.part` and verify completeness."""
     if not is_trusted_download_url(url):
         raise ValueError(f"Untrusted download URL: {url}")
 
@@ -164,27 +164,49 @@ def download_file(
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     dest_path = Path(dest_path)
     dest_path.parent.mkdir(parents=True, exist_ok=True)
+    part_path = dest_path.with_name(dest_path.name + ".part")
 
-    with opener.open(req, timeout=timeout) as resp:
-        total_header = resp.headers.get("Content-Length") if hasattr(resp, "headers") else None
-        total = int(total_header) if (total_header and total_header.isdigit()) else 0
-        downloaded = 0
-        last_pct = -1
-        with open(dest_path, "wb") as out:
-            while True:
-                chunk = resp.read(65536)
-                if not chunk:
-                    break
-                out.write(chunk)
-                downloaded += len(chunk)
-                if progress_cb and total > 0:
-                    pct = min(100, int((downloaded * 100) / total))
-                    if pct != last_pct:
-                        last_pct = pct
-                        progress_cb(pct)
+    try:
+        with opener.open(req, timeout=timeout) as resp:
+            total_header = resp.headers.get("Content-Length") if hasattr(resp, "headers") else None
+            total_str = total_header.strip() if isinstance(total_header, str) else ""
+            total = int(total_str) if total_str.isdigit() else 0
+            downloaded = 0
+            last_pct = -1
+
+            with open(part_path, "wb") as out:
+                while True:
+                    chunk = resp.read(65536)
+                    if not chunk:
+                        break
+                    out.write(chunk)
+                    downloaded += len(chunk)
+                    if progress_cb and total > 0:
+                        pct = min(99, int((downloaded * 100) / total))
+                        if pct != last_pct:
+                            last_pct = pct
+                            progress_cb(pct)
+                out.flush()
+                os.fsync(out.fileno())
+
+            if downloaded <= 0:
+                raise IOError("Downloaded file is empty (0 bytes).")
+            if total > 0 and downloaded != total:
+                raise IOError(
+                    f"Incomplete download: expected {total} bytes, received {downloaded} bytes."
+                )
+
+        os.replace(part_path, dest_path)
         if progress_cb and last_pct < 100:
             progress_cb(100)
-    return dest_path
+        return dest_path
+    except Exception:
+        try:
+            if part_path.exists():
+                part_path.unlink()
+        except OSError:
+            pass
+        raise
 
 
 def safe_extract_zip(zip_path: Path, dest_dir: Path) -> Path:
@@ -213,6 +235,56 @@ def find_extracted_bundle_dir(extract_dir: Path) -> Optional[Path]:
     return None
 
 
+def _build_apply_update_ps1() -> str:
+    """Generate a PowerShell update helper that avoids cmd.exe metacharacter & robocopy slash bugs."""
+    return "\r\n".join([
+        "$ErrorActionPreference = 'SilentlyContinue'",
+        "$targetPid = 0",
+        "[int]::TryParse($env:TARGET_PID, [ref]$targetPid) | Out-Null",
+        "$srcDir = $env:SRC_DIR",
+        "$dstDir = $env:DST_DIR",
+        "$exeName = $env:EXE_NAME",
+        "$stageRoot = $env:STAGE_ROOT",
+        "",
+        "function Normalize-RobocopyDir([string]$pathVal) {",
+        "    if ([string]::IsNullOrWhiteSpace($pathVal)) { return $pathVal }",
+        "    $trimmed = $pathVal.TrimEnd('\\', '/')",
+        "    if ($trimmed -match '^[A-Za-z]:$') {",
+        "        return \"$trimmed\\.\"",
+        "    }",
+        "    return $trimmed",
+        "}",
+        "",
+        "$rc = 1",
+        "try {",
+        "    $deadline = (Get-Date).AddSeconds(60)",
+        "    while ($targetPid -gt 0 -and (Get-Date) -lt $deadline) {",
+        "        $proc = Get-Process -Id $targetPid -ErrorAction SilentlyContinue",
+        "        if (-not $proc) { break }",
+        "        Start-Sleep -Milliseconds 500",
+        "    }",
+        "",
+        "    $rcSrc = Normalize-RobocopyDir $srcDir",
+        "    $rcDst = Normalize-RobocopyDir $dstDir",
+        "    & robocopy.exe $rcSrc $rcDst /E /IS /IT /NFL /NDL /NJH /NJS /R:3 /W:2 | Out-Null",
+        "    $rc = $LASTEXITCODE",
+        "",
+        "    $exePath = Join-Path -Path $dstDir -ChildPath $exeName",
+        "    if (Test-Path -LiteralPath $exePath) {",
+        "        Start-Process -FilePath $exePath -WorkingDirectory $dstDir",
+        "    }",
+        "} finally {",
+        "    if ($stageRoot -and (Test-Path -LiteralPath $stageRoot)) {",
+        "        Start-Sleep -Milliseconds 500",
+        "        Remove-Item -LiteralPath $stageRoot -Recurse -Force -ErrorAction SilentlyContinue",
+        "    }",
+        "}",
+        "if ($rc -ge 8) { exit 1 }",
+        "exit 0",
+        "",
+    ])
+
+
 def download_and_apply_windows_update(
     update: UpdateInfo,
     progress_cb: Optional[Callable[[int], None]] = None,
@@ -220,8 +292,8 @@ def download_and_apply_windows_update(
     """Apply an available update.
 
     - In frozen `.exe` mode: downloads and extracts `TikTokStreakBot-windows.zip`, spawns a detached
-      Windows batch helper that waits for this PID to exit, swaps the install directory via robocopy,
-      relaunches `TikTokStreakBot.exe`, and returns `"restarting"`.
+      PowerShell helper that waits up to 60s for this PID to exit, swaps the install directory via
+      robocopy, relaunches `TikTokStreakBot.exe`, cleans up staging temp, and returns `"restarting"`.
     - In Python source/dev mode: opens the GitHub Release page in the browser and returns `"opened_browser"`.
     """
     if not getattr(sys, "frozen", False):
@@ -247,28 +319,8 @@ def download_and_apply_windows_update(
             raise RuntimeError("Downloaded archive does not contain TikTokStreakBot.exe")
 
         pid = os.getpid()
-        bat_path = stage_root / "apply_update.bat"
-        # Values are passed via process environment (UTF-16LE on Windows) to prevent OEM codepage
-        # garbling and `%` / special-character batch expansion bugs.
-        bat_content = "\r\n".join([
-            "@echo off",
-            "setlocal",
-            ":waitloop",
-            'tasklist /FI "PID eq %TARGET_PID%" 2>NUL | find /I "%TARGET_PID%" >NUL',
-            "if not errorlevel 1 (",
-            "    ping -n 2 127.0.0.1 >NUL",
-            "    goto waitloop",
-            ")",
-            'robocopy "%SRC_DIR%" "%DST_DIR%" /E /IS /IT /NFL /NDL /NJH /NJS /R:3 /W:2 >NUL',
-            "if errorlevel 8 (",
-            '    start "" "%DST_DIR%\\%EXE_NAME%"',
-            "    exit /b 1",
-            ")",
-            'start "" "%DST_DIR%\\%EXE_NAME%"',
-            '(goto) 2>NUL & rmdir /S /Q "%STAGE_ROOT%"',
-            "",
-        ])
-        bat_path.write_text(bat_content, encoding="ascii")
+        ps1_path = stage_root / "apply_update.ps1"
+        ps1_path.write_text(_build_apply_update_ps1(), encoding="utf-8")
 
         env = os.environ.copy()
         env["TARGET_PID"] = str(pid)
@@ -277,9 +329,19 @@ def download_and_apply_windows_update(
         env["EXE_NAME"] = exe_name
         env["STAGE_ROOT"] = str(stage_root)
 
-        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
+        creationflags = (
+            getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        )
         subprocess.Popen(
-            ["cmd.exe", "/c", str(bat_path)],
+            [
+                "powershell.exe",
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                str(ps1_path),
+            ],
             cwd=tempfile.gettempdir(),
             env=env,
             close_fds=True,

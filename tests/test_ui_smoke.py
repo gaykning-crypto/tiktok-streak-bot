@@ -76,9 +76,9 @@ def test_monochrome_app_instantiation_and_features(tmp_path, monkeypatch):
         app._filter_text = "alice"
         app._populate_friends_list()
 
-        # Test bulk toggle
+        # Test bulk toggle (uses atomic set_all_friends_enabled)
         app._bulk_toggle_friends(True)
-        assert mock_config.set_friend_target.called
+        mock_config.set_all_friends_enabled.assert_called_with(True)
 
         # Test save schedule (saves both backup schedule_time and rollover_time)
         app.time_entry.delete(0, "end")
@@ -348,22 +348,21 @@ def test_monochrome_app_instantiation_and_features(tmp_path, monkeypatch):
         app.after = orig_after
 
         # 9. Empty inbox fetch preserves existing targets (no data wipe)
+        mock_config.merge_fetched_conversations.reset_mock()
         mock_config.set_all_friend_targets.reset_mock()
         mock_engine.fetch_conversations.return_value = []
         app._run_refresh_friends()
         app._poll_ui_queue()
+        mock_config.merge_fetched_conversations.assert_not_called()
         mock_config.set_all_friend_targets.assert_not_called()
 
-        # 10. Non-empty partial fetch merges and preserves previously enabled targets
-        mock_config.get_friend_targets.return_value = {
-            "u1": {"name": "Alice", "enabled": True, "last_sent": f"{today_str}T00:00:00"}
-        }
+        # 10. Non-empty partial fetch uses atomic merge_fetched_conversations
         mock_engine.fetch_conversations.return_value = [{"id": "u2", "name": "Bob"}]
         app._run_refresh_friends()
         app._poll_ui_queue()
-        saved_targets = mock_config.set_all_friend_targets.call_args[0][0]
-        assert "u1" in saved_targets and saved_targets["u1"]["enabled"] is True
-        assert "u2" in saved_targets
+        mock_config.merge_fetched_conversations.assert_called_once_with(
+            [{"id": "u2", "name": "Bob"}], record_sync=True
+        )
 
         # 11. Steady status update cancels any in-flight dot pulse timer
         app._update_status_indicator(pulse=True)
@@ -454,6 +453,69 @@ def test_monochrome_app_instantiation_and_features(tmp_path, monkeypatch):
         # 17. Copy Activity Log button copies log contents safely
         assert hasattr(app, "copy_log_btn")
         app._copy_log()
+
+        # 18. Lock-protected mutual exclusion between _is_busy and _is_updating + 30s busy deferral retry
+        assert hasattr(app, "_op_lock")
+        app._is_busy = False
+        app._is_updating = True
+        app.after = MagicMock(return_value="retry_timer_30s")
+        app.trigger_scheduled_run(allow_sleep=True)
+        assert app._is_busy is False
+        assert app._pending_scheduled_retry_id == "retry_timer_30s"
+        assert any(call.args[0] == 30000 for call in app.after.call_args_list)
+        app._pending_scheduled_retry_id = None
+        app.after = orig_after
+        app._is_updating = False
+
+        # 19. W-H1 sleep gating: only legitimate nightly scheduled run (allow_sleep=True) that succeeds may sleep
+        orig_delayed_sleep = app._trigger_delayed_sleep
+        app._trigger_delayed_sleep = MagicMock()
+        mock_config.get_sleep_after_dispatch.return_value = True
+        mock_config.get_auto_send_on_startup.return_value = False
+        mock_config.get_friend_targets.return_value = {
+            "u1": {"name": "Alice", "enabled": True, "last_sent": f"{today_str}T23:00:00"}
+        }
+        mock_engine.is_session_expired = False
+        mock_engine.dispatch_streaks_to_targets.return_value = {"u1": True}
+
+        # 19a. Startup/manual/test scheduled run (allow_sleep=False) must NEVER sleep
+        app._run_scheduled_streaks(allow_sleep=False)
+        app._poll_ui_queue()
+        app._trigger_delayed_sleep.assert_not_called()
+
+        # 19b. Expired session on nightly run (allow_sleep=True) must NEVER sleep
+        mock_engine.is_session_expired = True
+        app._run_scheduled_streaks(allow_sleep=True)
+        app._poll_ui_queue()
+        app._trigger_delayed_sleep.assert_not_called()
+
+        # 19c. Failed target on nightly run (allow_sleep=True) must NEVER sleep
+        mock_engine.is_session_expired = False
+        mock_engine.dispatch_streaks_to_targets.return_value = {"u1": False}
+        app._run_scheduled_streaks(allow_sleep=True)
+        app._poll_ui_queue()
+        app._trigger_delayed_sleep.assert_not_called()
+
+        # 19d. Legitimate nightly run (allow_sleep=True) with all targets sent DOES trigger delayed sleep
+        mock_engine.dispatch_streaks_to_targets.return_value = {"u1": True}
+        app._run_scheduled_streaks(allow_sleep=True)
+        app._poll_ui_queue()
+        app._trigger_delayed_sleep.assert_called_once()
+        app._trigger_delayed_sleep = orig_delayed_sleep
+
+        # 20. W-H2 _check_startup_catchup respects custom rollover_time (skips if before reset time)
+        mock_config.get_auto_send_on_startup.return_value = True
+        mock_config.get_rollover_time.return_value = "23:59"
+        mock_config.get_friend_targets.return_value = {
+            "u1": {"name": "Alice", "enabled": True, "last_sent": "2026-01-01T00:00:00"}
+        }
+        mock_engine.is_authenticated.return_value = True
+        orig_trigger_sched = app.trigger_scheduled_run
+        app.trigger_scheduled_run = MagicMock()
+        if datetime.now().strftime("%H:%M") < "23:59":
+            app._check_startup_catchup()
+            app.trigger_scheduled_run.assert_not_called()
+        app.trigger_scheduled_run = orig_trigger_sched
 
     finally:
         app.withdraw()

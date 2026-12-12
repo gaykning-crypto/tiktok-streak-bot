@@ -46,7 +46,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -83,10 +83,20 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        viewModel.setUiActive(true)
+    }
+
     override fun onResume() {
         super.onResume()
-        viewModel.refreshPermissions()
+        viewModel.refreshPermissionsAndRescheduleIfChanged()
         viewModel.refreshAuthNow()
+    }
+
+    override fun onStop() {
+        viewModel.setUiActive(false)
+        super.onStop()
     }
 }
 
@@ -104,8 +114,8 @@ private fun MainScreen(vm: MainViewModel) {
     val saveFeedback by vm.saveFeedback.collectAsState()
     val updateState by vm.updateState.collectAsState()
 
-    var activeTab by remember { mutableIntStateOf(0) } // 0 = ACTIVITY LOG default
-    var notifRequestedOnce by remember { mutableStateOf(false) }
+    var activeTab by rememberSaveable { mutableIntStateOf(0) } // 0 = ACTIVITY LOG default
+    var notifRequestedOnce by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(authState) {
         if (authState == AuthState.CONNECTED) {
@@ -210,9 +220,15 @@ private fun MainScreen(vm: MainViewModel) {
                         if (authState == AuthState.CONNECTED) {
                             vm.logout()
                         } else {
-                            loginLauncher.launch(Intent(context, LoginWebViewActivity::class.java))
+                            val loginIntent = Intent(context, LoginWebViewActivity::class.java).apply {
+                                if (authState == AuthState.SESSION_EXPIRED) {
+                                    putExtra(LoginWebViewActivity.EXTRA_CLEAR_COOKIES, true)
+                                }
+                            }
+                            loginLauncher.launch(loginIntent)
                         }
                     },
+                    enabled = !(authState == AuthState.CONNECTED && isRunning),
                     shape = RoundedCornerShape(4.dp),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
                 ) {

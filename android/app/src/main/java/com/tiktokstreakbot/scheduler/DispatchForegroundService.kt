@@ -10,10 +10,12 @@ import android.os.PowerManager
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.tiktokstreakbot.TikTokStreakApp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.launch
 
 class DispatchForegroundService : Service() {
@@ -21,6 +23,9 @@ class DispatchForegroundService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val stopLock = Any()
     private var activeTasks = 0
+    private var nextTaskToken = 0L
+    private val activeTaskTokens = HashSet<Long>()
+    private val activeWakeLocks = HashSet<PowerManager.WakeLock>()
     private var latestStartId = 0
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -43,15 +48,25 @@ class DispatchForegroundService : Service() {
         }
         ServiceCompat.startForeground(this, NotificationHelper.NOTIF_ID_RUNNING, notif, fgType)
 
-        synchronized(stopLock) {
-            activeTasks++
+        // Acquire service WakeLock synchronously BEFORE releasing AlarmReceiver's handoff lock
+        // and before dispatching onto Dispatchers.IO so the CPU cannot sleep during handoff.
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        val wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "TikTokStreakBot:DispatchLock").apply {
+            setReferenceCounted(false)
+        }
+        runCatching { wakeLock.acquire(MAX_WAKELOCK_MS) }
+        AlarmReceiver.releaseHandoffWakeLock()
+
+        val taskToken = synchronized(stopLock) {
+            val token = ++nextTaskToken
+            activeTaskTokens.add(token)
+            activeTasks = activeTaskTokens.size
+            activeWakeLocks.add(wakeLock)
             latestStartId = startId
+            token
         }
 
         serviceScope.launch {
-            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-            val wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "TikTokStreakBot:DispatchLock")
-            wakeLock.acquire(MAX_WAKELOCK_MS)
             try {
                 when (action) {
                     ACTION_DISPATCH_FORCE -> {
@@ -85,15 +100,16 @@ class DispatchForegroundService : Service() {
                         app.coordinator.runDispatch(force = true, triggerSource = "group_test")
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 app.logStore.append("✗ Background service error: ${e.message ?: e::class.java.simpleName}")
             } finally {
-                if (wakeLock.isHeld) {
-                    runCatching { wakeLock.release() }
-                }
+                releaseWakeLock(wakeLock)
                 val stopId = synchronized(stopLock) {
-                    activeTasks--
-                    if (activeTasks <= 0) latestStartId else -1
+                    val removed = activeTaskTokens.remove(taskToken)
+                    activeTasks = activeTaskTokens.size
+                    if (removed && activeTasks <= 0) latestStartId else -1
                 }
                 if (stopId != -1) {
                     stopSelf(stopId)
@@ -106,13 +122,43 @@ class DispatchForegroundService : Service() {
     override fun onTimeout(startId: Int, fgsType: Int) {
         val app = application as? TikTokStreakApp
         app?.logStore?.append("✗ Android foreground service timeout reached; stopping cleanly.")
-        serviceScope.cancel()
-        stopSelf(startId)
+        serviceScope.coroutineContext.cancelChildren()
+        synchronized(stopLock) {
+            activeTaskTokens.clear()
+            activeTasks = 0
+        }
+        releaseAllWakeLocks()
+        AlarmReceiver.releaseHandoffWakeLock()
+        stopSelf()
     }
 
     override fun onDestroy() {
         serviceScope.cancel()
+        releaseAllWakeLocks()
+        AlarmReceiver.releaseHandoffWakeLock()
         super.onDestroy()
+    }
+
+    private fun releaseWakeLock(wakeLock: PowerManager.WakeLock) {
+        synchronized(stopLock) {
+            activeWakeLocks.remove(wakeLock)
+        }
+        if (wakeLock.isHeld) {
+            runCatching { wakeLock.release() }
+        }
+    }
+
+    private fun releaseAllWakeLocks() {
+        val locks = synchronized(stopLock) {
+            val copy = activeWakeLocks.toList()
+            activeWakeLocks.clear()
+            copy
+        }
+        for (wl in locks) {
+            if (wl.isHeld) {
+                runCatching { wl.release() }
+            }
+        }
     }
 
     companion object {
@@ -130,17 +176,26 @@ class DispatchForegroundService : Service() {
         const val EXTRA_USER_NAME = "extra_user_name"
         const val EXTRA_TEST_MESSAGE = "extra_test_message"
 
-        private const val MAX_WAKELOCK_MS = 3 * 60 * 1000L
+        private const val MAX_WAKELOCK_MS = 4 * 60 * 1000L
+
+        private fun startServiceSafely(context: Context, intent: Intent) {
+            runCatching {
+                ContextCompat.startForegroundService(context, intent)
+            }.onFailure { e ->
+                val app = context.applicationContext as? TikTokStreakApp
+                app?.logStore?.append("✗ Could not start background service (${e::class.java.simpleName}).")
+            }
+        }
 
         fun startForceDispatch(context: Context) {
-            ContextCompat.startForegroundService(
+            startServiceSafely(
                 context,
                 Intent(context, DispatchForegroundService::class.java).setAction(ACTION_DISPATCH_FORCE)
             )
         }
 
         fun startRefreshInbox(context: Context) {
-            ContextCompat.startForegroundService(
+            startServiceSafely(
                 context,
                 Intent(context, DispatchForegroundService::class.java).setAction(ACTION_REFRESH_INBOX)
             )
@@ -153,11 +208,11 @@ class DispatchForegroundService : Service() {
                 putExtra(EXTRA_USER_NAME, name)
                 putExtra(EXTRA_TEST_MESSAGE, message)
             }
-            ContextCompat.startForegroundService(context, intent)
+            startServiceSafely(context, intent)
         }
 
         fun startSendGroupTest(context: Context) {
-            ContextCompat.startForegroundService(
+            startServiceSafely(
                 context,
                 Intent(context, DispatchForegroundService::class.java).setAction(ACTION_SEND_GROUP_TEST)
             )

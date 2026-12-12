@@ -1,6 +1,7 @@
 """Unit tests for GitHub Releases in-app auto-updater (Windows PC)."""
 import io
 import json
+import subprocess
 import zipfile
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -14,6 +15,7 @@ from tiktok_bot.updater import (
     is_trusted_download_url,
     parse_release_payload,
     check_for_update,
+    download_file,
     safe_extract_zip,
     find_extracted_bundle_dir,
     download_and_apply_windows_update,
@@ -21,6 +23,7 @@ from tiktok_bot.updater import (
 
 
 def test_version_constants():
+    assert APP_VERSION == "1.4.0"
     assert parse_version(APP_VERSION) is not None
     assert GITHUB_REPO == "gaykning-crypto/tiktok-streak-bot"
 
@@ -136,6 +139,43 @@ def test_check_for_update_parses_mocked_response():
         assert info.version == "2.0.0"
 
 
+def test_download_file_atomic_and_rejects_truncated(tmp_path):
+    url = "https://github.com/gaykning-crypto/tiktok-streak-bot/releases/download/v2.0.0/TikTokStreakBot-windows.zip"
+    dest = tmp_path / "update.zip"
+
+    # 1. Truncated stream (Content-Length=100, only 10 bytes returned) must fail & clean up .part
+    class _FakeResp(io.BytesIO):
+        def __init__(self, data: bytes, content_length: str):
+            super().__init__(data)
+            self.headers = {"Content-Length": content_length}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+    fake_opener = MagicMock()
+    fake_opener.open.return_value = _FakeResp(b"0123456789", "100")
+
+    with patch("urllib.request.build_opener", return_value=fake_opener):
+        with pytest.raises(IOError, match="Incomplete download"):
+            download_file(url, dest)
+    assert not dest.exists()
+    assert not dest.with_name(dest.name + ".part").exists()
+
+    # 2. Complete stream matching Content-Length replaces atomically
+    payload = b"PK\x03\x04valid-zip-bytes"
+    fake_opener.open.return_value = _FakeResp(payload, str(len(payload)))
+    progress = []
+    with patch("urllib.request.build_opener", return_value=fake_opener):
+        out = download_file(url, dest, progress_cb=progress.append)
+    assert out == dest
+    assert dest.read_bytes() == payload
+    assert not dest.with_name(dest.name + ".part").exists()
+    assert progress[-1] == 100
+
+
 def test_safe_extract_zip_blocks_zip_slip(tmp_path):
     evil_zip = tmp_path / "evil.zip"
     with zipfile.ZipFile(evil_zip, "w") as zf:
@@ -189,6 +229,7 @@ def test_download_and_apply_frozen_stages_and_spawns_helper(tmp_path, monkeypatc
     monkeypatch.setattr("sys.executable", str(fake_exe))
 
     spawned = []
+
     def fake_popen(cmd, **kwargs):
         spawned.append((cmd, kwargs))
         return MagicMock()
@@ -214,11 +255,24 @@ def test_download_and_apply_frozen_stages_and_spawns_helper(tmp_path, monkeypatc
     assert 100 in progress_vals
     assert len(spawned) == 1
     cmd, kwargs = spawned[0]
-    bat_path = Path(cmd[-1])
-    assert bat_path.exists()
-    bat_content = bat_path.read_text(encoding="ascii")
-    assert "robocopy" in bat_content
-    assert "if errorlevel 8" in bat_content
-    assert "TikTokStreakBot.exe" not in bat_content  # passed via UTF-16 env, not hardcoded in .bat
+    assert cmd[:5] == ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]
+    ps1_path = Path(cmd[-1])
+    assert ps1_path.exists()
+    assert ps1_path.suffix == ".ps1"
+    ps1_content = ps1_path.read_text(encoding="utf-8")
+    assert "robocopy" in ps1_content
+    assert "AddSeconds(60)" in ps1_content
+    assert "Normalize-RobocopyDir" in ps1_content
+    assert "Remove-Item -LiteralPath $stageRoot" in ps1_content
+    assert "$rc -ge 8" in ps1_content
+    assert "TikTokStreakBot.exe" not in ps1_content  # passed via UTF-16 env, not hardcoded in script
     assert kwargs["env"]["DST_DIR"] == str(app_dir)
     assert kwargs["env"]["EXE_NAME"] == "TikTokStreakBot.exe"
+    expected_flags = (
+        getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    )
+    assert kwargs["creationflags"] == expected_flags
+    detached = getattr(subprocess, "DETACHED_PROCESS", 0)
+    if detached:
+        assert (kwargs["creationflags"] & detached) == 0

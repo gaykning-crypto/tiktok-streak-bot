@@ -28,6 +28,7 @@ class DispatchCoordinatorTest {
 
     private class FakeAlarmScheduler : AlarmSchedulerPort {
         val scheduledRetries = mutableListOf<Int>()
+        val scheduledRetryDelays = mutableListOf<Long>()
         var cancelledRetry = false
         var rescheduleCount = 0
         var rescheduleError: RuntimeException? = null
@@ -37,6 +38,7 @@ class DispatchCoordinatorTest {
         }
         override fun scheduleRetry(attempt: Int, delayMillis: Long) {
             scheduledRetries.add(attempt)
+            scheduledRetryDelays.add(delayMillis)
         }
         override fun scheduleBootCatchup(delayMillis: Long) {}
         override fun cancelRetry() {
@@ -58,7 +60,8 @@ class DispatchCoordinatorTest {
         var fetchOutcome: FetchResult = FetchResult.Success(emptyList()),
         var sendTestOutcome: Boolean = true,
         var onDispatchHook: (() -> Unit)? = null,
-        var onDispatchSuspendHook: (suspend () -> Unit)? = null
+        var onDispatchSuspendHook: (suspend () -> Unit)? = null,
+        var onFetchSuspendHook: (suspend () -> Unit)? = null
     ) : StreakEngine {
         var dispatchCalls = 0
         var lastDispatchIsTest: Boolean? = null
@@ -67,6 +70,7 @@ class DispatchCoordinatorTest {
         var lastTestArgs: Triple<String, String, String>? = null
         override suspend fun fetchConversations(onLog: (String) -> Unit): FetchResult {
             fetchCalls++
+            onFetchSuspendHook?.invoke()
             return fetchOutcome
         }
         override suspend fun dispatchStreaks(
@@ -186,28 +190,35 @@ class DispatchCoordinatorTest {
     }
 
     @Test
-    fun forceDispatchCancelsRetryAndDoesNotScheduleRetryWhenOffline() = runTest {
+    fun forceDispatchPreservesRetryWhenOfflineAndCancelsRetryWhenOnline() = runTest {
         val config = ConfigStore(File(tempFolder.root, "config.json"))
         val logs = ActivityLogStore(File(tempFolder.root, "log.json"))
         val alarms = FakeAlarmScheduler()
         val notifier = FakeNotifier()
         val engine = FakeEngine()
+        var online = false
 
         val coordinator = DispatchCoordinator(
             configStore = config,
             logStore = logs,
             engine = engine,
             alarmScheduler = alarms,
-            connectivity = object : ConnectivityPort { override fun isOnline() = false },
+            connectivity = object : ConnectivityPort { override fun isOnline() = online },
             notifier = notifier
         )
 
-        val result = coordinator.runDispatch(force = true, triggerSource = "manual")
-        assertTrue(result.networkError)
-        assertTrue(alarms.cancelledRetry)
+        val offlineResult = coordinator.runDispatch(force = true, triggerSource = "manual")
+        assertTrue(offlineResult.networkError)
+        assertFalse(alarms.cancelledRetry)
         assertTrue(alarms.scheduledRetries.isEmpty())
         assertEquals(0, notifier.exhaustedCount)
         assertEquals(1, alarms.rescheduleCount)
+
+        online = true
+        val onlineResult = coordinator.runDispatch(force = true, triggerSource = "manual")
+        assertFalse(onlineResult.networkError)
+        assertTrue(alarms.cancelledRetry)
+        assertEquals(2, alarms.rescheduleCount)
     }
 
     @Test
@@ -356,9 +367,54 @@ class DispatchCoordinatorTest {
         assertEquals(1, engine.dispatchCalls)
         assertEquals(0, engine.fetchCalls)
         assertEquals(0, engine.sendTestCalls)
+        // Overlapping scheduled alarm must re-arm one-shot alarms and defer by 20s
+        assertEquals(1, alarms.rescheduleCount)
+        assertEquals(listOf(1), alarms.scheduledRetries)
+        assertEquals(listOf(DispatchCoordinator.BUSY_DEFER_DELAY_MS), alarms.scheduledRetryDelays)
 
         gate.complete(Unit)
         assertEquals(1, firstRun.await().sentCount)
+        assertFalse(coordinator.isRunning.value)
+        assertEquals(2, alarms.rescheduleCount)
+    }
+
+    @Test
+    fun busyInboxRefreshDefersScheduledRolloverAndRearmsAlarms() = runTest {
+        val config = ConfigStore(File(tempFolder.root, "config.json"))
+        val logs = ActivityLogStore(File(tempFolder.root, "log.json"))
+        val alarms = FakeAlarmScheduler()
+        val notifier = FakeNotifier()
+        val started = CompletableDeferred<Unit>()
+        val gate = CompletableDeferred<Unit>()
+        val engine = FakeEngine(
+            fetchOutcome = FetchResult.Success(listOf(ConversationSummary("u1", "Alice"))),
+            onFetchSuspendHook = {
+                started.complete(Unit)
+                gate.await()
+            }
+        )
+
+        val coordinator = DispatchCoordinator(
+            configStore = config,
+            logStore = logs,
+            engine = engine,
+            alarmScheduler = alarms,
+            connectivity = object : ConnectivityPort { override fun isOnline() = true },
+            notifier = notifier
+        )
+
+        val refreshJob = async { coordinator.runRefreshInbox() }
+        started.await()
+
+        val deferred = coordinator.runDispatch(force = false, triggerSource = "rollover", retryAttempt = 0)
+        assertEquals(DispatchResult(), deferred)
+        assertEquals(1, alarms.rescheduleCount)
+        assertEquals(listOf(1), alarms.scheduledRetries)
+        assertEquals(listOf(DispatchCoordinator.BUSY_DEFER_DELAY_MS), alarms.scheduledRetryDelays)
+
+        gate.complete(Unit)
+        assertTrue(refreshJob.await() is FetchResult.Success)
+        assertFalse(alarms.cancelledRetry)
         assertFalse(coordinator.isRunning.value)
     }
 
@@ -439,7 +495,8 @@ class DispatchCoordinatorTest {
     }
 
     @Test
-    fun groupTestPassesIsTestAndOfflineSingleTestRecordsFailureStatus() = runTest {
+    fun groupTestPassesIsTestDoesNotNotifyOrMarkRolloverAndOfflineSingleTestRecordsFailureStatus() = runTest {
+        val fixedNow = ZonedDateTime.of(2026, 12, 11, 1, 0, 0, 0, ZoneId.of("UTC"))
         val config = ConfigStore(File(tempFolder.root, "config.json")).apply {
             mergeFetchedConversations(listOf(ConversationSummary("u1", "Alice")))
             setFriendEnabled("u1", true)
@@ -447,7 +504,10 @@ class DispatchCoordinatorTest {
         val logs = ActivityLogStore(File(tempFolder.root, "log.json"))
         val alarms = FakeAlarmScheduler()
         val notifier = FakeNotifier()
-        val engine = FakeEngine(dispatchOutcome = DispatchResult(sentCount = 1))
+        val engine = FakeEngine(
+            dispatchOutcome = DispatchResult(sentCount = 1),
+            onDispatchHook = { config.recordStreakSent("u1", fixedNow.toLocalDateTime()) }
+        )
 
         val onlineCoordinator = DispatchCoordinator(
             configStore = config,
@@ -455,10 +515,14 @@ class DispatchCoordinatorTest {
             engine = engine,
             alarmScheduler = alarms,
             connectivity = object : ConnectivityPort { override fun isOnline() = true },
-            notifier = notifier
+            notifier = notifier,
+            clock = { fixedNow }
         )
         onlineCoordinator.runDispatch(force = true, triggerSource = "group_test")
         assertEquals(true, engine.lastDispatchIsTest)
+        assertNull(config.getConfig().schedule.lastRolloverDoneDay)
+        assertEquals(0, notifier.completeCount)
+        assertFalse(alarms.cancelledRetry)
 
         val offlineCoordinator = DispatchCoordinator(
             configStore = config,
@@ -466,7 +530,8 @@ class DispatchCoordinatorTest {
             engine = engine,
             alarmScheduler = alarms,
             connectivity = object : ConnectivityPort { override fun isOnline() = false },
-            notifier = notifier
+            notifier = notifier,
+            clock = { fixedNow }
         )
         assertFalse(offlineCoordinator.runSendTest("u1", "Alice", "🔥"))
         val friend = config.getConfig().friends["u1"]!!
@@ -476,6 +541,7 @@ class DispatchCoordinatorTest {
 
     @Test
     fun uncertainSendDoesNotScheduleAutomaticRetriesToPreventDuplicateSpam() = runTest {
+        val fixedNow = ZonedDateTime.of(2026, 12, 11, 0, 5, 0, 0, ZoneId.of("UTC"))
         val config = ConfigStore(File(tempFolder.root, "config.json")).apply {
             mergeFetchedConversations(listOf(ConversationSummary("u1", "Sillaphat")))
             setFriendEnabled("u1", true)
@@ -489,7 +555,8 @@ class DispatchCoordinatorTest {
                 failedCount = 1,
                 uncertainSendCount = 1,
                 networkError = false
-            )
+            ),
+            onDispatchHook = { config.markSendUncertain("u1", fixedNow.toLocalDateTime()) }
         )
 
         val coordinator = DispatchCoordinator(
@@ -498,12 +565,138 @@ class DispatchCoordinatorTest {
             engine = engine,
             alarmScheduler = alarms,
             connectivity = object : ConnectivityPort { override fun isOnline() = true },
-            notifier = notifier
+            notifier = notifier,
+            clock = { fixedNow }
         )
 
         coordinator.runDispatch(force = false, triggerSource = "rollover")
         assertTrue(alarms.scheduledRetries.isEmpty())
         assertTrue(alarms.cancelledRetry)
         assertTrue(logs.entries.value.any { it.message.contains("prevent duplicate") })
+    }
+
+    @Test
+    fun uncertainFriendDoesNotBlockRetryForOtherRetryablePendingFriends() = runTest {
+        val fixedNow = ZonedDateTime.of(2026, 12, 11, 0, 5, 0, 0, ZoneId.of("UTC"))
+        val config = ConfigStore(File(tempFolder.root, "config.json")).apply {
+            mergeFetchedConversations(
+                listOf(
+                    ConversationSummary("u1", "Alice"),
+                    ConversationSummary("u2", "Bob")
+                )
+            )
+            setFriendEnabled("u1", true)
+            setFriendEnabled("u2", true)
+        }
+        val logs = ActivityLogStore(File(tempFolder.root, "log.json"))
+        val alarms = FakeAlarmScheduler()
+        val notifier = FakeNotifier()
+        val engine = FakeEngine(
+            dispatchOutcome = DispatchResult(
+                sentCount = 0,
+                failedCount = 2,
+                uncertainSendCount = 1,
+                networkError = false
+            ),
+            onDispatchHook = {
+                config.markSendUncertain("u1", fixedNow.toLocalDateTime())
+                config.recordDispatchOutcome(
+                    userId = "u2",
+                    ok = false,
+                    isTest = false,
+                    failureReason = "chat not found",
+                    now = fixedNow.toLocalDateTime()
+                )
+            }
+        )
+
+        val coordinator = DispatchCoordinator(
+            configStore = config,
+            logStore = logs,
+            engine = engine,
+            alarmScheduler = alarms,
+            connectivity = object : ConnectivityPort { override fun isOnline() = true },
+            notifier = notifier,
+            clock = { fixedNow }
+        )
+
+        coordinator.runDispatch(force = false, triggerSource = "rollover")
+        assertEquals(listOf(1), alarms.scheduledRetries)
+        assertFalse(alarms.cancelledRetry)
+    }
+
+    @Test
+    fun earlyRolloverAlarmDelaysPastBoundaryBeforeComputingToday() = runTest {
+        val baseNow = ZonedDateTime.of(2026, 12, 11, 23, 59, 59, 980_000_000, ZoneId.of("UTC"))
+        val config = ConfigStore(File(tempFolder.root, "config.json")).apply {
+            mergeFetchedConversations(listOf(ConversationSummary("u1", "Alice")))
+            setFriendEnabled("u1", true)
+            recordStreakSent("u1", ZonedDateTime.of(2026, 12, 11, 23, 0, 0, 0, ZoneId.of("UTC")).toLocalDateTime())
+        }
+        val logs = ActivityLogStore(File(tempFolder.root, "log.json"))
+        val alarms = FakeAlarmScheduler()
+        val notifier = FakeNotifier()
+        var dispatchClockSnapshot: ZonedDateTime? = null
+        val advancingClock: () -> ZonedDateTime = {
+            baseNow.plusNanos(testScheduler.currentTime * 1_000_000L)
+        }
+        val engine = FakeEngine(
+            dispatchOutcome = DispatchResult(sentCount = 1),
+            onDispatchHook = {
+                val now = advancingClock()
+                dispatchClockSnapshot = now
+                config.recordStreakSent("u1", now.toLocalDateTime())
+            }
+        )
+
+        val coordinator = DispatchCoordinator(
+            configStore = config,
+            logStore = logs,
+            engine = engine,
+            alarmScheduler = alarms,
+            connectivity = object : ConnectivityPort { override fun isOnline() = true },
+            notifier = notifier,
+            clock = advancingClock
+        )
+
+        coordinator.runDispatch(force = false, triggerSource = "rollover")
+        assertEquals("2026-12-12", dispatchClockSnapshot?.toLocalDate()?.toString())
+        assertEquals("2026-12-12", config.getConfig().schedule.lastRolloverDoneDay)
+        assertTrue(testScheduler.currentTime >= 70L)
+        assertTrue(alarms.scheduledRetries.isEmpty())
+    }
+
+    @Test
+    fun dispatchCrossingMidnightDoesNotTriggerBogusRetry() = runTest {
+        var currentNow = ZonedDateTime.of(2026, 12, 11, 23, 59, 55, 0, ZoneId.of("UTC"))
+        val config = ConfigStore(File(tempFolder.root, "config.json")).apply {
+            mergeFetchedConversations(listOf(ConversationSummary("u1", "Alice")))
+            setFriendEnabled("u1", true)
+        }
+        val logs = ActivityLogStore(File(tempFolder.root, "log.json"))
+        val alarms = FakeAlarmScheduler()
+        val notifier = FakeNotifier()
+        val engine = FakeEngine(
+            dispatchOutcome = DispatchResult(sentCount = 1),
+            onDispatchHook = {
+                config.recordStreakSent("u1", currentNow.plusSeconds(3).toLocalDateTime())
+                currentNow = ZonedDateTime.of(2026, 12, 12, 0, 0, 5, 0, ZoneId.of("UTC"))
+            }
+        )
+
+        val coordinator = DispatchCoordinator(
+            configStore = config,
+            logStore = logs,
+            engine = engine,
+            alarmScheduler = alarms,
+            connectivity = object : ConnectivityPort { override fun isOnline() = true },
+            notifier = notifier,
+            clock = { currentNow }
+        )
+
+        coordinator.runDispatch(force = false, triggerSource = "scheduled")
+        assertTrue(alarms.scheduledRetries.isEmpty())
+        assertTrue(alarms.cancelledRetry)
+        assertNull(config.getConfig().schedule.lastRolloverDoneDay)
     }
 }

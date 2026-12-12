@@ -4,6 +4,7 @@ import com.tiktokstreakbot.data.ConfigStore
 import com.tiktokstreakbot.data.ConversationSummary
 import org.json.JSONArray
 import org.json.JSONObject
+import java.security.MessageDigest
 
 object DomScriptParser {
 
@@ -26,6 +27,18 @@ object DomScriptParser {
         val found: Boolean,
         val name: String = "",
         val rawText: String = ""
+    )
+
+    data class ComposerTextResult(
+        val present: Boolean,
+        val placeholderVisible: Boolean = false,
+        val text: String = "",
+        val detail: String = ""
+    )
+
+    data class MessageCountSnapshot(
+        val count: Int,
+        val totalNodes: Int = -1
     )
 
     private val NOTIFICATION_ACTIVITY_PHRASES = listOf(
@@ -78,6 +91,24 @@ object DomScriptParser {
         return runCatching { JSONObject(text).optBoolean("ready", false) }.getOrDefault(false)
     }
 
+    internal fun shortNameHash(name: String, length: Int = 12): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(name.trim().toByteArray(Charsets.UTF_8))
+        val hex = StringBuilder(digest.size * 2)
+        for (b in digest) {
+            hex.append(Character.forDigit((b.toInt() shr 4) and 0xF, 16))
+            hex.append(Character.forDigit(b.toInt() and 0xF, 16))
+        }
+        return hex.substring(0, length.coerceIn(1, hex.length))
+    }
+
+    private data class ParsedRow(
+        val attrId: String,
+        val name: String,
+        val preview: String,
+        val slug: String
+    )
+
     fun parseConversationsJson(rawEvalResult: String?): List<ConversationSummary> {
         val text = unquoteJsEvalResult(rawEvalResult)
         if (text.isBlank()) return emptyList()
@@ -87,8 +118,8 @@ object DomScriptParser {
             return emptyList()
         }
 
-        val seenIds = HashSet<String>()
-        val results = ArrayList<ConversationSummary>()
+        val candidates = ArrayList<ParsedRow>()
+        val namesBySlug = HashMap<String, MutableSet<String>>()
 
         for (i in 0 until arr.length()) {
             val obj = arr.optJSONObject(i) ?: continue
@@ -108,19 +139,34 @@ object DomScriptParser {
             }
 
             val attrId = obj.safeOptString("id").trim()
-            val convId = if (attrId.isNotEmpty()) {
-                attrId
+            val slug = if (attrId.isEmpty()) {
+                name.lowercase().replace(Regex("[^\\p{L}\\p{N}]+"), "_").trim('_')
             } else {
-                val slug = name.lowercase().replace(Regex("[^\\p{L}\\p{N}]+"), "_").trim('_')
-                if (slug.isNotEmpty()) "chat_$slug" else "contact_$i"
+                ""
+            }
+            if (attrId.isEmpty() && slug.isNotEmpty()) {
+                namesBySlug.getOrPut(slug) { HashSet() }.add(name)
+            }
+            candidates.add(ParsedRow(attrId = attrId, name = name, preview = preview, slug = slug))
+        }
+
+        val seenIds = HashSet<String>()
+        val results = ArrayList<ConversationSummary>()
+
+        for (row in candidates) {
+            val convId = when {
+                row.attrId.isNotEmpty() -> row.attrId
+                row.slug.isEmpty() -> "chat_h_${shortNameHash(row.name, 12)}"
+                (namesBySlug[row.slug]?.size ?: 0) > 1 -> "chat_${row.slug}_${shortNameHash(row.name, 8)}"
+                else -> "chat_${row.slug}"
             }
 
             if (seenIds.add(convId)) {
                 results.add(
                     ConversationSummary(
                         id = convId,
-                        name = name,
-                        lastMessagePreview = preview.ifEmpty { null }
+                        name = row.name,
+                        lastMessagePreview = row.preview.ifEmpty { null }
                     )
                 )
             }
@@ -149,15 +195,34 @@ object DomScriptParser {
         }
     }
 
+    private fun normalizeMatchName(value: String): String =
+        value.replace("\u200B", "")
+            .replace("\uFEFF", "")
+            .replace('\u00A0', ' ')
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .lowercase()
+
+    private fun extractTruncationPrefix(normalized: String): String? {
+        val stripped = when {
+            normalized.endsWith("...") -> normalized.removeSuffix("...")
+            normalized.endsWith("…") -> normalized.removeSuffix("…")
+            else -> return null
+        }.trimEnd('.', '…', ' ')
+        return stripped.takeIf { it.length >= 4 }
+    }
+
     fun doesHeaderMatchTarget(header: ActiveHeaderResult, targetName: String): Boolean {
-        val target = targetName.trim().lowercase()
+        val target = normalizeMatchName(targetName)
         if (target.isEmpty() || !header.found) return false
-        val headerName = header.name.trim().lowercase()
-        val headerRaw = header.rawText.trim().lowercase()
-        if (headerName == "messages") return false
-        return headerName == target ||
-            (headerName.length >= 2 && (headerName.contains(target) || target.contains(headerName))) ||
-            headerRaw.contains(target)
+        val headerName = normalizeMatchName(header.name)
+        if (headerName.isEmpty() || headerName == "messages") return false
+        if (headerName == target) return true
+        val headerPrefix = extractTruncationPrefix(headerName)
+        if (headerPrefix != null && target.startsWith(headerPrefix)) return true
+        val targetPrefix = extractTruncationPrefix(target)
+        if (targetPrefix != null && headerName.startsWith(targetPrefix)) return true
+        return false
     }
 
     fun parseScrollResult(rawEvalResult: String?): ScrollResult {
@@ -188,9 +253,26 @@ object DomScriptParser {
         }
     }
 
+    fun parseComposerTextResult(rawEvalResult: String?): ComposerTextResult {
+        val text = unquoteJsEvalResult(rawEvalResult)
+        if (text.isBlank()) return ComposerTextResult(present = false, detail = "empty-eval")
+        return try {
+            val obj = JSONObject(text)
+            ComposerTextResult(
+                present = obj.optBoolean("present", false),
+                placeholderVisible = obj.optBoolean("placeholderVisible", false),
+                text = obj.safeOptString("text"),
+                detail = obj.safeOptString("detail")
+            )
+        } catch (_: Exception) {
+            ComposerTextResult(present = false, detail = "parse-error")
+        }
+    }
+
     data class InputClearedResult(
         val cleared: Boolean,
-        val remaining: String = ""
+        val remaining: String = "",
+        val placeholderVisible: Boolean = false
     )
 
     fun parseInputClearedDetail(rawEvalResult: String?): InputClearedResult {
@@ -200,7 +282,8 @@ object DomScriptParser {
             val obj = JSONObject(text)
             InputClearedResult(
                 cleared = obj.optBoolean("cleared", false),
-                remaining = obj.safeOptString("remaining")
+                remaining = obj.safeOptString("remaining"),
+                placeholderVisible = obj.optBoolean("placeholderVisible", false)
             )
         } catch (_: Exception) {
             InputClearedResult(false, "parse-error")
@@ -210,11 +293,22 @@ object DomScriptParser {
     fun parseInputClearedResult(rawEvalResult: String?): Boolean =
         parseInputClearedDetail(rawEvalResult).cleared
 
-    fun parseMessageCount(rawEvalResult: String?): Int {
+    fun parseMessageSnapshot(rawEvalResult: String?): MessageCountSnapshot {
         val text = unquoteJsEvalResult(rawEvalResult)
-        if (text.isBlank()) return -1
-        return runCatching { JSONObject(text).optInt("count", -1) }.getOrDefault(-1)
+        if (text.isBlank()) return MessageCountSnapshot(count = -1, totalNodes = -1)
+        return try {
+            val obj = JSONObject(text)
+            MessageCountSnapshot(
+                count = obj.optInt("count", -1),
+                totalNodes = obj.optInt("totalNodes", -1)
+            )
+        } catch (_: Exception) {
+            MessageCountSnapshot(count = -1, totalNodes = -1)
+        }
     }
+
+    fun parseMessageCount(rawEvalResult: String?): Int =
+        parseMessageSnapshot(rawEvalResult).count
 
     private fun JSONObject.safeOptString(key: String): String =
         if (isNull(key)) "" else optString(key, "")

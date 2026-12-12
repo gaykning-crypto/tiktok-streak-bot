@@ -341,4 +341,40 @@ class ConfigStoreTest {
         assertTrue(migrated.enabled)
         assertEquals("2026-12-12T00:02:00", migrated.lastSent)
     }
+
+    @Test
+    fun handlesUncertainRetryExclusionCoexistingLegacyBackupAndEmptyValidScrape() {
+        val file = File(tempFolder.root, "config.json")
+        val store = ConfigStore(file)
+        val t0 = LocalDateTime.of(2026, 12, 12, 0, 2, 0)
+        store.mergeFetchedConversations(
+            listOf(
+                ConversationSummary("u1", "Alice"),
+                ConversationSummary("u2", "Bob")
+            ),
+            now = t0
+        )
+        store.setFriendEnabled("u1", true)
+
+        // All-disallowed scrape must NOT wipe disabled friend u2
+        store.mergeFetchedConversations(listOf(ConversationSummary("sys1", "System notifications")), now = t0.plusHours(1))
+        assertTrue(store.getConfig().friends.containsKey("u2"))
+
+        // Marking u1 uncertain excludes it from retryable pending without marking sent
+        store.markSendUncertain("u1", now = t0)
+        assertTrue(store.hasPendingStreaksToday("2026-12-12"))
+        assertFalse(store.hasRetryablePendingStreaksToday("2026-12-12"))
+
+        // Confirming sent clears uncertain flag and caps streakCount to +1/day
+        store.recordDispatchOutcome("u1", ok = true, isTest = false, sentMessage = "🔥", now = t0.plusMinutes(1))
+        assertNull(store.getConfig().friends["u1"]?.lastUncertainDate)
+        assertEquals(1, store.getConfig().friends["u1"]?.streakCount)
+        store.recordDispatchOutcome("u1", ok = true, isTest = true, sentMessage = "🔥", now = t0.plusMinutes(2))
+        assertEquals(1, store.getConfig().friends["u1"]?.streakCount)
+
+        // Corrupt primary config.json recovers from .bak automatically
+        file.writeText("{broken json", Charsets.UTF_8)
+        val recovered = ConfigStore(file).getConfig()
+        assertEquals("Alice", recovered.friends["u1"]?.name)
+    }
 }

@@ -7,7 +7,32 @@ object TikTokDomScripts {
     const val DESKTOP_USER_AGENT =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
+    private const val JS_VISIBILITY_FN = """
+        function isElementVisiblyRendered(el, stopAt) {
+            if (!el) return false;
+            var r = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+            if (!r || r.width <= 0 || r.height <= 0) return false;
+            if (window.getComputedStyle) {
+                var cur = el;
+                var hops = 0;
+                while (cur && cur !== document.body && cur !== document.documentElement && hops < 6) {
+                    var st = window.getComputedStyle(cur);
+                    if (st) {
+                        if (st.display === 'none' || st.visibility === 'hidden' || st.visibility === 'collapse') return false;
+                        var op = parseFloat(st.opacity);
+                        if (!isNaN(op) && op <= 0.05) return false;
+                    }
+                    if (stopAt && cur === stopAt) break;
+                    cur = cur.parentElement;
+                    hops++;
+                }
+            }
+            return true;
+        }
+    """
+
     private const val JS_FIND_EDITOR_FN = """
+        $JS_VISIBILITY_FN
         function findEditorBox() {
             return document.querySelector("div[data-e2e='dm-new-input-editor'] div[contenteditable='true']") ||
                    document.querySelector("div[data-e2e='chat-input'] div[contenteditable='true']") ||
@@ -15,30 +40,117 @@ object TikTokDomScripts {
                    document.querySelector("div[contenteditable='true']") ||
                    document.querySelector("div[data-e2e='chat-input']");
         }
+        function normalizeText(s) {
+            return (s || '')
+                .replace(/[\u200B\uFEFF]/g, '')
+                .replace(/\u00A0/g, ' ')
+                .replace(/\s+/g, ' ')
+                .trim();
+        }
+        function extractNodeTextWithImg(root, skipPlaceholders) {
+            if (!root) return '';
+            var out = '';
+            var walk = function(n) {
+                if (!n) return;
+                if (n.nodeType === 3) {
+                    out += (n.nodeValue || '');
+                } else if (n.nodeType === 1) {
+                    if (skipPlaceholders && n !== root && n.getAttribute) {
+                        var cls = n.getAttribute('class') || '';
+                        if (cls.indexOf('DraftEditorPlaceholder') !== -1 || cls.indexOf('Placeholder') !== -1) {
+                            return;
+                        }
+                    }
+                    var tag = (n.tagName || '').toUpperCase();
+                    if (tag === 'IMG') {
+                        var alt = n.getAttribute ? (n.getAttribute('alt') || '') : '';
+                        if (alt) out += alt;
+                    } else if (tag === 'BR') {
+                        out += ' ';
+                    } else {
+                        var children = n.childNodes || [];
+                        for (var i = 0; i < children.length; i++) {
+                            walk(children[i]);
+                        }
+                        if (tag === 'DIV' || tag === 'P' || tag === 'LI') {
+                            out += ' ';
+                        }
+                    }
+                }
+            };
+            walk(root);
+            return out;
+        }
         function readEditorText(box) {
             if (!box) return '';
+            var full = normalizeText(extractNodeTextWithImg(box, true));
+            if (full.length > 0) return full;
             var dataNodes = box.querySelectorAll("[data-text='true']");
             if (dataNodes && dataNodes.length > 0) {
                 var acc = '';
                 for (var i = 0; i < dataNodes.length; i++) {
-                    acc += (dataNodes[i].textContent || '');
+                    var dn = dataNodes[i];
+                    if (dn.tagName && dn.tagName.toUpperCase() === 'BR') continue;
+                    acc += extractNodeTextWithImg(dn, true);
                 }
-                return acc.replace(/[\u200B\uFEFF]/g, '').trim();
+                var normData = normalizeText(acc);
+                if (normData.length > 0) return normData;
             }
-            return (box.innerText || box.textContent || '').replace(/[\u200B\uFEFF]/g, '').trim();
+            return normalizeText(box.innerText || box.textContent || '');
+        }
+        function isPlaceholderVisiblyRendered(box) {
+            if (!box) return false;
+            var composerRoot = box.closest
+                ? (box.closest("[data-e2e='dm-new-input-editor'], [data-e2e='chat-input']") || box.parentElement)
+                : box.parentElement;
+            if (!composerRoot) return false;
+            var phs = composerRoot.querySelectorAll("[class*='DraftEditorPlaceholder'], [class*='Placeholder']");
+            for (var i = 0; i < phs.length; i++) {
+                var ph = phs[i];
+                if (isElementVisiblyRendered(ph, composerRoot) && normalizeText(ph.textContent || '').length > 0) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        function selectAllInEditor(box) {
+            try {
+                box.click();
+                box.focus();
+                var range = document.createRange();
+                range.selectNodeContents(box);
+                var sel = window.getSelection();
+                sel.removeAllRanges();
+                sel.addRange(range);
+            } catch (e) {}
         }
     """
 
     val SCRIPT_CHECK_LOGIN_STATE = """
         (function() {
+            $JS_VISIBILITY_FN
             var href = (window.location && window.location.href ? window.location.href : '').toLowerCase();
-            var onLogin = href.indexOf('login') !== -1;
-            var sel = "header a[href*='@'], [data-e2e='profile-icon'], div[data-e2e='chat-item'], [data-e2e='dm-new-conversation-item'], div[class*='DivItemContainer'], [data-e2e='inbox-icon']";
-            var el = document.querySelector(sel);
+            var onLoginUrl = href.indexOf('login') !== -1;
+
+            var modalSels = "[data-e2e='login-modal'], form[action*='login'], [id*='login-modal'], [id*='loginContainer'], [data-e2e='modal-login']";
+            var modals = document.querySelectorAll(modalSels);
+            var hasLoginModal = false;
+            for (var m = 0; m < modals.length; m++) {
+                if (isElementVisiblyRendered(modals[m], null)) {
+                    hasLoginModal = true;
+                    break;
+                }
+            }
+
+            var onLogin = onLoginUrl || hasLoginModal;
+            var sel = "header a[href*='@'], [data-e2e='profile-icon'], div[data-e2e='chat-item'], [data-e2e='dm-new-conversation-item'], [data-e2e='inbox-icon']";
+            var nodes = document.querySelectorAll(sel);
             var visible = false;
-            if (el) {
-                var r = el.getBoundingClientRect();
-                visible = (r.width > 0 && r.height > 0);
+            for (var i = 0; i < nodes.length; i++) {
+                if (isElementVisiblyRendered(nodes[i], null)) {
+                    visible = true;
+                    break;
+                }
             }
             return JSON.stringify({ onLoginPage: onLogin, hasPositiveSignal: !onLogin && visible });
         })();
@@ -46,8 +158,23 @@ object TikTokDomScripts {
 
     val SCRIPT_HAS_CONVERSATION_LIST = """
         (function() {
-            var el = document.querySelector("[data-e2e='dm-new-conversation-item'], [data-e2e='chat-item'], [data-e2e='chat-list-item'], [data-e2e*='conversation-item'], div[class*='DivItemWrapper'], div[class*='DivItemContainer'], div[class*='DivChatItem'], div[class*='DivConversationItem'], li[class*='ChatItem']");
-            return JSON.stringify({ ready: !!el });
+            $JS_VISIBILITY_FN
+            var modals = document.querySelectorAll("[data-e2e='login-modal'], form[action*='login'], [id*='login-modal']");
+            for (var m = 0; m < modals.length; m++) {
+                if (isElementVisiblyRendered(modals[m], null)) {
+                    return JSON.stringify({ ready: false });
+                }
+            }
+            var nodes = document.querySelectorAll("[data-e2e='dm-new-conversation-item'], [data-e2e='chat-item'], [data-e2e='chat-list-item'], [data-e2e*='conversation-item'], div[class*='DivItemWrapper'], div[class*='DivItemContainer'], div[class*='DivChatItem'], div[class*='DivConversationItem'], li[class*='ChatItem']");
+            for (var i = 0; i < nodes.length; i++) {
+                var n = nodes[i];
+                if (n.closest && n.closest('header, nav')) continue;
+                var r = n.getBoundingClientRect ? n.getBoundingClientRect() : null;
+                if (r && r.width >= 80 && r.height >= 24 && r.height <= 240 && isElementVisiblyRendered(n, null)) {
+                    return JSON.stringify({ ready: true });
+                }
+            }
+            return JSON.stringify({ ready: false });
         })();
     """.trimIndent()
 
@@ -56,8 +183,7 @@ object TikTokDomScripts {
             $JS_FIND_EDITOR_FN
             var box = findEditorBox();
             if (!box) return JSON.stringify({ ready: false });
-            var r = box.getBoundingClientRect();
-            return JSON.stringify({ ready: (r.width > 0 && r.height > 0) });
+            return JSON.stringify({ ready: isElementVisiblyRendered(box, null) });
         })();
     """.trimIndent()
 
@@ -283,7 +409,16 @@ object TikTokDomScripts {
             var list = findConversationScrollList();
             if (list) {
                 var before = list.scrollTop;
-                list.scrollTop = before + $stepPx;
+                var targetTop = before + $stepPx;
+                try {
+                    if (list.scrollTo) {
+                        list.scrollTo({ top: targetTop, behavior: 'instant' });
+                    } else {
+                        list.scrollTop = targetTop;
+                    }
+                } catch (e) {
+                    list.scrollTop = targetTop;
+                }
                 try { list.dispatchEvent(new Event('scroll', { bubbles: true })); } catch (e) {}
                 var after = list.scrollTop;
                 var maxScroll = Math.max(0, list.scrollHeight - list.clientHeight);
@@ -291,7 +426,11 @@ object TikTokDomScripts {
                 return JSON.stringify({ scrolled: after > before, scrollTop: after, maxScroll: maxScroll, atEnd: atEnd });
             } else {
                 var beforeY = window.scrollY || 0;
-                window.scrollBy(0, $stepPx);
+                try {
+                    window.scrollTo({ top: beforeY + $stepPx, behavior: 'instant' });
+                } catch (e) {
+                    window.scrollBy(0, $stepPx);
+                }
                 var afterY = window.scrollY || 0;
                 return JSON.stringify({ scrolled: afterY > beforeY, scrollTop: afterY, maxScroll: 0, atEnd: afterY <= beforeY + 2 });
             }
@@ -303,22 +442,62 @@ object TikTokDomScripts {
             $JS_FIND_SCROLL_CONTAINER_FN
             var list = findConversationScrollList();
             if (list) {
-                list.scrollTop = 0;
+                try {
+                    if (list.scrollTo) {
+                        list.scrollTo({ top: 0, behavior: 'instant' });
+                    } else {
+                        list.scrollTop = 0;
+                    }
+                } catch (e) {
+                    list.scrollTop = 0;
+                }
                 try { list.dispatchEvent(new Event('scroll', { bubbles: true })); } catch (e) {}
             }
             return JSON.stringify({ reset: true });
         })();
     """.trimIndent()
 
-    fun scriptSelectConversation(userId: String, name: String): String {
+    fun scriptSelectConversation(
+        userId: String,
+        name: String,
+        allowTruncatedPrefix: Boolean = false
+    ): String {
         val quotedId = JSONObject.quote(userId)
         val quotedName = JSONObject.quote(name)
+        val allowTruncJs = if (allowTruncatedPrefix) "true" else "false"
         return """
             (function() {
                 $JS_CONVERSATION_HELPERS_FN
+                function normName(s) {
+                    return (s || '').replace(/[\u200B\uFEFF]/g, '').replace(/\u00A0/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
+                }
+
                 var uid = $quotedId;
-                var targetName = $quotedName;
-                var targetLower = (targetName || '').trim().toLowerCase();
+                var targetName = ($quotedName || '').trim();
+                var targetLower = normName(targetName);
+                var allowTruncated = $allowTruncJs;
+
+                function extractTruncPrefix(s) {
+                    if (!s) return '';
+                    var stripped = '';
+                    if (s.slice(-3) === '...') {
+                        stripped = s.slice(0, -3);
+                    } else if (s.slice(-1) === '\u2026') {
+                        stripped = s.slice(0, -1);
+                    } else {
+                        return '';
+                    }
+                    stripped = stripped.replace(/[\.\u2026\s]+$/, '').trim();
+                    return stripped.length >= 4 ? stripped : '';
+                }
+
+                function matchesTruncatedPrefix(rowLower, tgtLower) {
+                    var rowPrefix = extractTruncPrefix(rowLower);
+                    if (rowPrefix && tgtLower.indexOf(rowPrefix) === 0) return true;
+                    var tgtPrefix = extractTruncPrefix(tgtLower);
+                    if (tgtPrefix && rowLower.indexOf(tgtPrefix) === 0) return true;
+                    return false;
+                }
 
                 function pickClickTarget(row) {
                     if (!row) return null;
@@ -345,7 +524,7 @@ object TikTokDomScripts {
                 if (uid) {
                     var allByAttr = document.querySelectorAll('[data-conv-id]');
                     for (var k = 0; k < allByAttr.length; k++) {
-                        if (allByAttr[k].getAttribute('data-conv-id') === uid && clickIfVisible(allByAttr[k])) {
+                        if (!isInsideNav(allByAttr[k]) && allByAttr[k].getAttribute('data-conv-id') === uid && clickIfVisible(allByAttr[k])) {
                             return JSON.stringify({ found: true });
                         }
                     }
@@ -364,15 +543,17 @@ object TikTokDomScripts {
                         }
                     }
                     for (var ci = 0; ci < extracted.length; ci++) {
-                        var txtCi = (extracted[ci].fields.name || '').trim().toLowerCase();
+                        var txtCi = normName(extracted[ci].fields.name);
                         if (txtCi && txtCi === targetLower && clickIfVisible(extracted[ci].el)) {
                             return JSON.stringify({ found: true });
                         }
                     }
-                    for (var s = 0; s < extracted.length; s++) {
-                        var txtSub = (extracted[s].fields.name || '').trim();
-                        if (txtSub && txtSub.indexOf(targetName) !== -1 && clickIfVisible(extracted[s].el)) {
-                            return JSON.stringify({ found: true });
+                    if (allowTruncated) {
+                        for (var tr = 0; tr < extracted.length; tr++) {
+                            var txtTr = normName(extracted[tr].fields.name);
+                            if (txtTr && matchesTruncatedPrefix(txtTr, targetLower) && clickIfVisible(extracted[tr].el)) {
+                                return JSON.stringify({ found: true });
+                            }
                         }
                     }
                 }
@@ -383,6 +564,28 @@ object TikTokDomScripts {
 
     val SCRIPT_GET_ACTIVE_CHAT_HEADER = """
         (function() {
+            $JS_FIND_EDITOR_FN
+            $JS_FIND_SCROLL_CONTAINER_FN
+            var leftList = findConversationScrollList();
+            var leftRect = (leftList && leftList.getBoundingClientRect) ? leftList.getBoundingClientRect() : null;
+            var hasLeftSidebar = !!(leftRect && leftRect.width > 80 && leftRect.right < 700);
+
+            function extractHeaderCandidate(el) {
+                if (!el) return null;
+                if (el.closest && el.closest('header, nav')) return null;
+                if (leftList && (leftList.contains(el) || el.contains(leftList))) return null;
+                if (!isElementVisiblyRendered(el, null)) return null;
+                var r = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+                if (!r || r.width <= 0 || r.height <= 0) return null;
+                if (hasLeftSidebar && r.right <= leftRect.right + 10) return null;
+                var raw = (el.innerText || el.textContent || '').trim();
+                if (!raw) return null;
+                var lines = raw.split(/\r?\n/).map(function(v) { return v.trim(); }).filter(function(v) { return v.length > 0; });
+                var name = lines.length > 0 ? lines[0] : raw;
+                if (!name || name.toLowerCase() === 'messages') return null;
+                return { found: true, name: name, rawText: raw.slice(0, 120) };
+            }
+
             var headerSels = [
                 "[data-e2e='chat-room-header'] [data-e2e*='nickname']",
                 "[data-e2e='chat-room-header'] [class*='Nickname']",
@@ -400,17 +603,105 @@ object TikTokDomScripts {
                 "[class*='DivChatHeader']"
             ];
             for (var i = 0; i < headerSels.length; i++) {
-                var el = document.querySelector(headerSels[i]);
-                if (!el) continue;
-                var r = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
-                if (r && (r.width <= 0 || r.height <= 0)) continue;
-                var raw = (el.innerText || el.textContent || '').trim();
-                if (!raw) continue;
-                var lines = raw.split(/\r?\n/).map(function(v) { return v.trim(); }).filter(function(v) { return v.length > 0; });
-                var name = lines.length > 0 ? lines[0] : raw;
-                return JSON.stringify({ found: true, name: name, rawText: raw.slice(0, 120) });
+                var nodes = document.querySelectorAll(headerSels[i]);
+                for (var j = 0; j < nodes.length; j++) {
+                    var res = extractHeaderCandidate(nodes[j]);
+                    if (res) return JSON.stringify(res);
+                }
             }
+
+            // Fallback inside the isolated right-hand chat pane above the composer
+            var box = findEditorBox();
+            var composerRoot = box ? (box.closest ? (box.closest("[data-e2e='dm-new-input-editor'], [data-e2e='chat-input']") || box) : box) : null;
+            var pane = null;
+            var cur = composerRoot ? composerRoot.parentElement : null;
+            while (cur && cur !== document.body && cur !== document.documentElement) {
+                if (leftList && cur.contains(leftList)) break;
+                var pr = cur.getBoundingClientRect ? cur.getBoundingClientRect() : null;
+                if (pr && pr.width >= 300 && pr.height >= 250) pane = cur;
+                cur = cur.parentElement;
+            }
+            if (pane) {
+                var paneRect = pane.getBoundingClientRect();
+                var fallbackNodes = pane.querySelectorAll("[data-e2e*='header'], [class*='Header'], a[href*='@'], h1, h2, h3");
+                for (var f = 0; f < fallbackNodes.length; f++) {
+                    var fn = fallbackNodes[f];
+                    if (composerRoot && composerRoot.contains(fn)) continue;
+                    var fr = fn.getBoundingClientRect ? fn.getBoundingClientRect() : null;
+                    if (fr && (fr.top - paneRect.top) > 140) continue;
+                    var fRes = extractHeaderCandidate(fn);
+                    if (fRes) return JSON.stringify(fRes);
+                }
+            }
+
             return JSON.stringify({ found: false, name: '', rawText: '' });
+        })();
+    """.trimIndent()
+
+    /**
+     * Dedicated fail-closed check verifying that `expectedMessage` is genuinely present in the
+     * composer AND the empty placeholder is NOT visibly rendered (via computed styles).
+     */
+    fun scriptCheckComposerHasText(expectedMessage: String): String {
+        val quotedExpected = JSONObject.quote(expectedMessage.trim())
+        return """
+            (function() {
+                $JS_FIND_EDITOR_FN
+                var expected = normalizeText($quotedExpected);
+                var box = findEditorBox();
+                if (!box) {
+                    return JSON.stringify({ present: false, placeholderVisible: false, text: "", detail: "no-box" });
+                }
+                var txt = readEditorText(box);
+                var placeholderVisible = isPlaceholderVisiblyRendered(box);
+                var hasNormalizedText = expected.length > 0 ? (txt.indexOf(expected) !== -1) : (txt.length > 0);
+                var present = hasNormalizedText && !placeholderVisible;
+                var reason = present ? "ok" : (placeholderVisible ? "placeholder-visible" : "text-missing");
+                return JSON.stringify({
+                    present: present,
+                    placeholderVisible: placeholderVisible,
+                    text: txt.slice(0, 40),
+                    detail: reason + ":len=" + txt.length
+                });
+            })();
+        """.trimIndent()
+    }
+
+    /**
+     * Focuses the composer and deletes any partial/stale draft before native InputConnection fallback.
+     */
+    val SCRIPT_CLEAR_AND_FOCUS_COMPOSER = """
+        (function() {
+            $JS_FIND_EDITOR_FN
+            var box = findEditorBox();
+            if (!box) return JSON.stringify({ ok: false, detail: "input-not-found" });
+            selectAllInEditor(box);
+            try { document.execCommand('delete', false, null); } catch (e) {}
+            box.focus();
+            return JSON.stringify({ ok: true, detail: "cleared" });
+        })();
+    """.trimIndent()
+
+    /**
+     * Re-focuses the composer without clearing its text (used right before native KEYCODE_ENTER fallback).
+     */
+    val SCRIPT_FOCUS_COMPOSER = """
+        (function() {
+            $JS_FIND_EDITOR_FN
+            var box = findEditorBox();
+            if (!box) return JSON.stringify({ ok: false, detail: "input-not-found" });
+            try {
+                box.focus();
+                var range = document.createRange();
+                range.selectNodeContents(box);
+                range.collapse(false);
+                var sel = window.getSelection();
+                sel.removeAllRanges();
+                sel.addRange(range);
+            } catch (e) {
+                try { box.focus(); } catch (e2) {}
+            }
+            return JSON.stringify({ ok: true, detail: "focused" });
         })();
     """.trimIndent()
 
@@ -430,16 +721,8 @@ object TikTokDomScripts {
                     return JSON.stringify({ ok: false, detail: "input-not-found" });
                 }
 
-                try {
-                    box.click();
-                    box.focus();
-                    var range = document.createRange();
-                    range.selectNodeContents(box);
-                    var sel = window.getSelection();
-                    sel.removeAllRanges();
-                    sel.addRange(range);
-                    document.execCommand('delete', false, null);
-                } catch (e) {}
+                selectAllInEditor(box);
+                try { document.execCommand('delete', false, null); } catch (e) {}
 
                 var dispatched = false;
                 try {
@@ -464,8 +747,8 @@ object TikTokDomScripts {
     }
 
     /**
-     * Step 1b fallback (invoked ONLY if paste did not populate the composer after settling):
-     * Uses execCommand('insertText') or InputEvent('beforeinput').
+     * Step 1b-1 fallback (invoked ONLY if paste did not populate composer after settling):
+     * Dispatches ONLY execCommand('insertText') — never falls through synchronously to beforeinput.
      */
     fun scriptInsertViaExecCommand(message: String): String {
         val quotedMsg = JSONObject.quote(message)
@@ -478,52 +761,58 @@ object TikTokDomScripts {
                     return JSON.stringify({ ok: false, detail: "input-not-found" });
                 }
 
-                function selectAllInBox() {
-                    try {
-                        box.click();
-                        box.focus();
-                        var range = document.createRange();
-                        range.selectNodeContents(box);
-                        var sel = window.getSelection();
-                        sel.removeAllRanges();
-                        sel.addRange(range);
-                    } catch (e) {}
-                }
-
-                var method = "none";
+                var okExec = false;
                 try {
-                    selectAllInBox();
+                    selectAllInEditor(box);
                     document.execCommand('delete', false, null);
-                    var okExec = document.execCommand('insertText', false, msg);
-                    if (okExec && readEditorText(box).indexOf(msg.trim()) !== -1) {
-                        method = "execCommand";
-                    }
+                    okExec = !!document.execCommand('insertText', false, msg);
                 } catch (e) {}
 
-                if (method === "none") {
-                    try {
-                        selectAllInBox();
-                        var dt2 = new DataTransfer();
-                        dt2.setData('text/plain', msg);
-                        var bi = new InputEvent('beforeinput', {
-                            inputType: 'insertFromPaste',
-                            data: msg,
-                            dataTransfer: dt2,
-                            bubbles: true,
-                            cancelable: true
-                        });
-                        box.dispatchEvent(bi);
-                        if (readEditorText(box).indexOf(msg.trim()) !== -1) {
-                            method = "beforeinput";
-                        }
-                    } catch (e) {}
+                var finalTxt = readEditorText(box);
+                return JSON.stringify({
+                    ok: okExec,
+                    detail: "execCommand:len=" + finalTxt.length
+                });
+            })();
+        """.trimIndent()
+    }
+
+    /**
+     * Step 1b-2 fallback (invoked ONLY if execCommand did not populate composer after settling):
+     * Clears composer and dispatches ONLY InputEvent('beforeinput').
+     */
+    fun scriptInsertViaBeforeInput(message: String): String {
+        val quotedMsg = JSONObject.quote(message)
+        return """
+            (function() {
+                $JS_FIND_EDITOR_FN
+                var msg = $quotedMsg;
+                var box = findEditorBox();
+                if (!box) {
+                    return JSON.stringify({ ok: false, detail: "input-not-found" });
                 }
 
+                var dispatched = false;
+                try {
+                    selectAllInEditor(box);
+                    document.execCommand('delete', false, null);
+                    var dt = new DataTransfer();
+                    dt.setData('text/plain', msg);
+                    var bi = new InputEvent('beforeinput', {
+                        inputType: 'insertFromPaste',
+                        data: msg,
+                        dataTransfer: dt,
+                        bubbles: true,
+                        cancelable: true
+                    });
+                    box.dispatchEvent(bi);
+                    dispatched = true;
+                } catch (e) {}
+
                 var finalTxt = readEditorText(box);
-                var hasText = finalTxt.indexOf(msg.trim()) !== -1;
                 return JSON.stringify({
-                    ok: hasText,
-                    detail: method + ":len=" + finalTxt.length
+                    ok: dispatched,
+                    detail: "beforeinput:len=" + finalTxt.length
                 });
             })();
         """.trimIndent()
@@ -546,7 +835,7 @@ object TikTokDomScripts {
                 return JSON.stringify({ ok: false, detail: "input-not-found" });
             }
             if (readEditorText(box).length === 0) {
-                return JSON.stringify({ ok: true, detail: "already-cleared" });
+                return JSON.stringify({ ok: false, detail: "already-cleared" });
             }
 
             var prioritySels = [
@@ -561,12 +850,9 @@ object TikTokDomScripts {
             var sendBtn = null;
             for (var i = 0; i < prioritySels.length; i++) {
                 var cand = document.querySelector(prioritySels[i]);
-                if (cand) {
-                    var cr = cand.getBoundingClientRect ? cand.getBoundingClientRect() : null;
-                    if (cr && cr.width > 0 && cr.height > 0) {
-                        sendBtn = cand;
-                        break;
-                    }
+                if (cand && isElementVisiblyRendered(cand, null)) {
+                    sendBtn = cand;
+                    break;
                 }
             }
             if (!sendBtn) {
@@ -574,9 +860,8 @@ object TikTokDomScripts {
                 var container = editorRoot ? (editorRoot.parentElement || editorRoot) : null;
                 if (container) {
                     var scoped = container.querySelector("svg[data-e2e*='send'], button[type='submit']");
-                    if (scoped) {
-                        var sr = scoped.getBoundingClientRect ? scoped.getBoundingClientRect() : null;
-                        if (sr && sr.width > 0 && sr.height > 0) sendBtn = scoped;
+                    if (scoped && isElementVisiblyRendered(scoped, container)) {
+                        sendBtn = scoped;
                     }
                 }
             }
@@ -600,10 +885,11 @@ object TikTokDomScripts {
     """.trimIndent()
 
     /**
-     * Counts rendered message elements matching `expectedMessage` inside the active right-hand chat
-     * pane (strictly excluding both the composer input box and the left conversation list).
-     * Comparing count before vs after Send proves real delivery even if Draft.js/Lexical leaves a
-     * stale DOM text node inside contenteditable on a locked screen.
+     * Counts rendered message bubbles matching `expectedMessage` inside the isolated right-hand
+     * chat pane (strictly excluding composer, left conversation list, header, nav, and buttons).
+     * Reconstructs text including `<img alt>`, normalizes whitespace/`\u00A0`, supports multi-node
+     * bubbles by counting only deepest matching elements, and returns `count: -1` if the chat pane
+     * cannot be isolated from `leftList`.
      */
     fun scriptCountChatMessageMatches(expectedMessage: String): String {
         val quotedExpected = JSONObject.quote(expectedMessage.trim())
@@ -611,13 +897,13 @@ object TikTokDomScripts {
             (function() {
                 $JS_FIND_EDITOR_FN
                 $JS_FIND_SCROLL_CONTAINER_FN
-                var expected = $quotedExpected;
-                if (!expected) return JSON.stringify({ count: 0 });
+                var expected = normalizeText($quotedExpected);
+                if (!expected) return JSON.stringify({ count: 0, totalNodes: 0 });
                 var box = findEditorBox();
-                var composerRoot = box ? (box.closest("[data-e2e='dm-new-input-editor'], [data-e2e='chat-input']") || box) : null;
+                var composerRoot = box ? (box.closest ? (box.closest("[data-e2e='dm-new-input-editor'], [data-e2e='chat-input']") || box) : box) : null;
                 var leftList = findConversationScrollList();
 
-                var scope = document.body;
+                var scope = null;
                 var cur = composerRoot ? composerRoot.parentElement : null;
                 while (cur && cur !== document.body && cur !== document.documentElement) {
                     if (leftList && cur.contains(leftList)) break;
@@ -628,49 +914,66 @@ object TikTokDomScripts {
                     cur = cur.parentElement;
                 }
 
-                var count = 0;
+                if (!scope || (leftList && scope.contains(leftList))) {
+                    return JSON.stringify({ count: -1, totalNodes: -1 });
+                }
+
                 var nodes = scope.querySelectorAll("p, span, div");
+                var totalNodes = 0;
+                var matches = [];
                 for (var i = 0; i < nodes.length; i++) {
                     var n = nodes[i];
-                    if (composerRoot && composerRoot.contains(n)) continue;
-                    if (leftList && leftList.contains(n)) continue;
-                    if (n.children && n.children.length > 0) continue;
-                    var t = (n.textContent || '').replace(/[\u200B\uFEFF]/g, '').trim();
+                    if (composerRoot && (composerRoot.contains(n) || n.contains(composerRoot))) continue;
+                    if (leftList && (leftList.contains(n) || n.contains(leftList))) continue;
+                    if (n.closest && n.closest("header, nav, button, [data-e2e='chat-room-header'], [data-e2e='dm-chat-header'], [class*='DivChatHeader']")) continue;
+                    if (!isElementVisiblyRendered(n, scope)) continue;
+                    totalNodes++;
+                    var t = normalizeText(extractNodeTextWithImg(n, false));
                     if (t === expected) {
+                        matches.push(n);
+                    }
+                }
+
+                var count = 0;
+                for (var a = 0; a < matches.length; a++) {
+                    var hasMatchingDescendant = false;
+                    for (var b = 0; b < matches.length; b++) {
+                        if (a !== b && matches[a].contains(matches[b])) {
+                            hasMatchingDescendant = true;
+                            break;
+                        }
+                    }
+                    if (!hasMatchingDescendant) {
                         count++;
                     }
                 }
-                return JSON.stringify({ count: count });
+                return JSON.stringify({ count: count, totalNodes: totalNodes });
             })();
         """.trimIndent()
     }
 
     /**
-     * Step 3: Verify our message actually left the composer (checking both text content and
-     * Draft.js/Lexical empty placeholder visibility).
+     * Step 3: Verify our message actually left the composer. Requires computed visibility on the
+     * placeholder AND normalized text verification so `placeholderVisible` alone NEVER reports
+     * cleared while the expected message text is still present in `box`.
      */
     fun scriptVerifyInputCleared(expectedMessage: String = ""): String {
         val quotedExpected = JSONObject.quote(expectedMessage.trim())
         return """
             (function() {
                 $JS_FIND_EDITOR_FN
-                var expected = $quotedExpected;
+                var expected = normalizeText($quotedExpected);
                 var box = findEditorBox();
-                if (!box) return JSON.stringify({ cleared: false, remaining: "no-box" });
-                var composerRoot = box.closest ? (box.closest("[data-e2e='dm-new-input-editor'], [data-e2e='chat-input']") || box.parentElement) : box.parentElement;
-                var placeholderVisible = false;
-                if (composerRoot) {
-                    var ph = composerRoot.querySelector("[class*='DraftEditorPlaceholder'], [class*='Placeholder']");
-                    if (ph) {
-                        var pr = ph.getBoundingClientRect ? ph.getBoundingClientRect() : null;
-                        if (pr && pr.width > 0 && pr.height > 0 && (ph.textContent || '').trim().length > 0) {
-                            placeholderVisible = true;
-                        }
-                    }
-                }
+                if (!box) return JSON.stringify({ cleared: false, placeholderVisible: false, remaining: "no-box" });
+                var placeholderVisible = isPlaceholderVisiblyRendered(box);
                 var txt = readEditorText(box);
-                var cleared = placeholderVisible || (txt.length === 0) || (expected.length > 0 && txt.indexOf(expected) === -1);
-                return JSON.stringify({ cleared: cleared, remaining: txt.slice(0, 40) });
+                var hasExpectedText = expected.length > 0 ? (txt.indexOf(expected) !== -1) : (txt.length > 0);
+                var cleared = !hasExpectedText && (txt.length === 0 || placeholderVisible);
+                return JSON.stringify({
+                    cleared: cleared,
+                    placeholderVisible: placeholderVisible,
+                    remaining: txt.slice(0, 40)
+                });
             })();
         """.trimIndent()
     }

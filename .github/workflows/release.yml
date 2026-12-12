@@ -5,17 +5,25 @@ on:
     branches: ["main", "master", "feat/tiktok-streak-bot"]
     paths:
       - "android/**"
+      - "tiktok_bot/**"
+      - "tests/**"
+      - "build_exe.py"
+      - "requirements.txt"
       - ".github/workflows/release.yml"
     tags:
       - "v*"
   pull_request:
     paths:
       - "android/**"
+      - "tiktok_bot/**"
+      - "tests/**"
+      - "build_exe.py"
+      - "requirements.txt"
       - ".github/workflows/release.yml"
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build-android:
@@ -41,7 +49,7 @@ jobs:
       - name: Resolve Android version from tag
         id: version
         run: |
-          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             ver="${GITHUB_REF_NAME#v}"
             echo "version_name=$ver" >> "$GITHUB_OUTPUT"
           else
@@ -53,7 +61,7 @@ jobs:
           APP_VERSION_NAME: ${{ steps.version.outputs.version_name }}
         run: gradle testDebugUnitTest --stacktrace
 
-      - name: Decode optional release keystore
+      - name: Decode release keystore
         id: keystore
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -80,6 +88,10 @@ jobs:
             echo "has_keystore=true" >> "$GITHUB_OUTPUT"
             echo "keystore_path=${{ runner.temp }}/release.jks" >> "$GITHUB_OUTPUT"
           else
+            if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+              echo "::error::ANDROID_KEYSTORE_BASE64 is required on release tags (refusing to publish unsigned/debug APK)."
+              exit 1
+            fi
             echo "has_keystore=false" >> "$GITHUB_OUTPUT"
           fi
 
@@ -107,7 +119,6 @@ jobs:
           if-no-files-found: error
 
   build-windows:
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -119,7 +130,10 @@ jobs:
           python-version: "3.11"
 
       - name: Install Python dependencies
+        shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
           python -m pip install --upgrade pip
           pip install -r requirements.txt pyinstaller
 
@@ -127,7 +141,13 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         shell: pwsh
         run: |
-          $ver = "${{ github.ref_name }}".TrimStart('v', 'V')
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $refName = $env:GITHUB_REF_NAME
+          $ver = $refName.TrimStart('v', 'V')
+          if ($ver -notmatch '^\d+(\.\d+)+$') {
+            throw "Invalid release tag version: $refName"
+          }
           $path = "tiktok_bot/version.py"
           $content = Get-Content -Raw $path
           $updated = $content -replace 'APP_VERSION\s*=\s*"[^"]+"', "APP_VERSION = `"$ver`""
@@ -135,14 +155,27 @@ jobs:
           Write-Output "Stamped Windows APP_VERSION = $ver"
 
       - name: Run Python test suite
-        run: python -m pytest tests/ -v
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          python -m pytest tests/ -v
 
       - name: Build Windows bundle
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
           python build_exe.py
+          $exePath = "dist\TikTokStreakBot\TikTokStreakBot.exe"
+          if (-not (Test-Path -LiteralPath $exePath)) {
+            throw "Expected built executable not found: $exePath"
+          }
           Compress-Archive -Path "dist\TikTokStreakBot" -DestinationPath "${{ runner.temp }}\TikTokStreakBot-windows.zip" -Force
 
       - name: Upload Windows ZIP artifact
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v4
         with:
           name: TikTokStreakBot-windows
@@ -153,6 +186,8 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [build-android, build-windows]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Download Android artifact
         uses: actions/download-artifact@v4

@@ -29,6 +29,7 @@ DOT_RED_PULSE = "#FCA5A5"
 
 MAX_ROLLOVER_RETRIES = 5
 ROLLOVER_RETRY_DELAY_MS = 60000
+SCHEDULED_BUSY_RETRY_MS = 30000
 WAKE_JUMP_THRESHOLD_SECS = 15.0
 WAKE_NETWORK_SETTLE_MS = 5000
 AUTO_REFRESH_ATTEMPT_COOLDOWN_SECS = 300.0
@@ -52,19 +53,36 @@ class MonochromeApp(ctk.CTk):
         self._apply_window_icon()
 
         self._filter_text = ""
+        self._op_lock = threading.Lock()
         self._is_busy = False
         self._is_updating = False
         self._available_update: Optional[UpdateInfo] = None
         self._pending_sleep_id = None
         self._pending_rollover_retry_id = None
+        self._pending_scheduled_retry_id = None
         self._pending_dot_pulse_id = None
         self._pending_update_check_id = None
         self._pending_countdown_id = None
         self._pending_startup_catchup_id = None
         self._pending_auto_refresh_id = None
+        self._pending_queue_poll_id = None
+        self._pending_copy_reset_id = None
+        self._pending_wake_rollover_id = None
+        self._pending_first_of_day_retry_id = None
         self._last_auto_refresh_attempt_ts = 0.0
         now = datetime.now()
-        self._rollover_done_day = self._compute_initial_rollover_done_day(now, self._get_rollover_time_safe())
+        today_str = now.strftime("%Y-%m-%d")
+        rollover_time = self._get_rollover_time_safe()
+        persisted_done = None
+        done_getter = getattr(self.config, "get_last_rollover_done_day", None)
+        if callable(done_getter):
+            raw_done = done_getter()
+            if isinstance(raw_done, str) and raw_done.strip():
+                persisted_done = raw_done.strip()
+        if persisted_done == today_str:
+            self._rollover_done_day = today_str
+        else:
+            self._rollover_done_day = self._compute_initial_rollover_done_day(now, rollover_time)
         self._rollover_retry_count = 0
         self._last_tick_ts = time.time()
         self._action_queue = queue.Queue()
@@ -80,6 +98,32 @@ class MonochromeApp(ctk.CTk):
         self._pending_startup_catchup_id = self.after(3000, self._check_startup_catchup)
         self._pending_update_check_id = self.after(2500, self._trigger_update_check_silent)
         self._pending_auto_refresh_id = self.after(4500, self._maybe_auto_refresh_inbox)
+
+    def _try_acquire_busy(self) -> bool:
+        with self._op_lock:
+            if self._is_busy or self._is_updating:
+                return False
+            self._is_busy = True
+            return True
+
+    def _release_busy(self) -> None:
+        with self._op_lock:
+            self._is_busy = False
+
+    def _try_acquire_updating(self) -> bool:
+        with self._op_lock:
+            if self._is_updating or self._is_busy:
+                return False
+            self._is_updating = True
+            return True
+
+    def _release_updating(self) -> None:
+        with self._op_lock:
+            self._is_updating = False
+
+    def _is_busy_or_updating(self) -> bool:
+        with self._op_lock:
+            return bool(self._is_busy or self._is_updating)
 
     @staticmethod
     def _compute_initial_rollover_done_day(now: datetime, rollover_time: str) -> Optional[str]:
@@ -110,11 +154,16 @@ class MonochromeApp(ctk.CTk):
         for attr in (
             "_pending_sleep_id",
             "_pending_rollover_retry_id",
+            "_pending_scheduled_retry_id",
             "_pending_dot_pulse_id",
             "_pending_update_check_id",
             "_pending_countdown_id",
             "_pending_startup_catchup_id",
             "_pending_auto_refresh_id",
+            "_pending_queue_poll_id",
+            "_pending_copy_reset_id",
+            "_pending_wake_rollover_id",
+            "_pending_first_of_day_retry_id",
         ):
             self._cancel_timer(attr)
         super().destroy()
@@ -475,9 +524,13 @@ class MonochromeApp(ctk.CTk):
         self._update_today_summary()
 
     def _bulk_toggle_friends(self, enabled: bool):
-        targets = self.config.get_friend_targets()
-        for uid, info in targets.items():
-            self.config.set_friend_target(uid, info.get("name", uid), enabled)
+        bulk_fn = getattr(self.config, "set_all_friends_enabled", None)
+        if callable(bulk_fn):
+            bulk_fn(enabled)
+        else:
+            targets = self.config.get_friend_targets()
+            for uid, info in targets.items():
+                self.config.set_friend_target(uid, info.get("name", uid), enabled)
         self._populate_friends_list()
         status_text = "Selected all" if enabled else "Deselected all"
         self.log(f"{status_text} friends.")
@@ -579,7 +632,7 @@ class MonochromeApp(ctk.CTk):
 
     def _maybe_auto_refresh_inbox(self):
         self._pending_auto_refresh_id = None
-        if self._is_busy or not self.engine.is_authenticated():
+        if self._is_busy_or_updating() or not self.engine.is_authenticated():
             return
         due_fn = getattr(self.config, "is_inbox_sync_due", None)
         due = due_fn() if callable(due_fn) else False
@@ -625,6 +678,7 @@ class MonochromeApp(ctk.CTk):
         self._action_queue.put(action)
 
     def _poll_ui_queue(self):
+        self._pending_queue_poll_id = None
         try:
             while not self._action_queue.empty():
                 action = self._action_queue.get_nowait()
@@ -637,7 +691,7 @@ class MonochromeApp(ctk.CTk):
         finally:
             try:
                 if self.winfo_exists():
-                    self.after(50, self._poll_ui_queue)
+                    self._pending_queue_poll_id = self.after(50, self._poll_ui_queue)
             except Exception:
                 pass
 
@@ -682,7 +736,17 @@ class MonochromeApp(ctk.CTk):
             self.clipboard_append(text)
             if hasattr(self, "copy_log_btn") and self.copy_log_btn.winfo_exists():
                 self.copy_log_btn.configure(text="COPIED!")
-                self.after(1500, lambda: self.copy_log_btn.configure(text="COPY") if self.copy_log_btn.winfo_exists() else None)
+                self._cancel_timer("_pending_copy_reset_id")
+
+                def _reset_copy_label():
+                    self._pending_copy_reset_id = None
+                    try:
+                        if hasattr(self, "copy_log_btn") and self.copy_log_btn.winfo_exists():
+                            self.copy_log_btn.configure(text="COPY")
+                    except Exception:
+                        pass
+
+                self._pending_copy_reset_id = self.after(1500, _reset_copy_label)
         except Exception:
             pass
 
@@ -745,10 +809,13 @@ class MonochromeApp(ctk.CTk):
             pass
 
     def _trigger_disconnect(self):
-        if self._is_busy:
+        if self._is_busy_or_updating():
             self.log("An operation is already in progress. Please wait.")
             return
         self._cancel_timer("_pending_rollover_retry_id")
+        self._cancel_timer("_pending_scheduled_retry_id")
+        self._cancel_timer("_pending_first_of_day_retry_id")
+        self._cancel_timer("_pending_sleep_id")
         self._rollover_retry_count = 0
         self.engine.disconnect()
         self._update_status_indicator()
@@ -763,10 +830,17 @@ class MonochromeApp(ctk.CTk):
 
         if getattr(self, "_rollover_done_day", None) != today_str and now_hhmm >= rollover_time:
             self._rollover_done_day = today_str
+            done_setter = getattr(self.config, "set_last_rollover_done_day", None)
+            if callable(done_setter):
+                try:
+                    done_setter(today_str)
+                except Exception:
+                    pass
             self._rollover_retry_count = 0
             if wake_jumped:
                 self.log("[Wake Detected] Resumed past reset time. Waiting 5s for network before catchup...")
-                self.after(WAKE_NETWORK_SETTLE_MS, self._check_day_rollover)
+                self._cancel_timer("_pending_wake_rollover_id")
+                self._pending_wake_rollover_id = self.after(WAKE_NETWORK_SETTLE_MS, self._check_day_rollover)
             else:
                 self._check_day_rollover()
 
@@ -820,23 +894,30 @@ class MonochromeApp(ctk.CTk):
                 return
             if not self.engine.is_authenticated():
                 return
-            if self._is_busy:
-                self.after(5000, retry_fn)
+            if self._is_busy_or_updating():
+                self._cancel_timer("_pending_first_of_day_retry_id")
+                self._pending_first_of_day_retry_id = self.after(5000, retry_fn)
                 return
             if self._needs_streak_today():
                 today_str = datetime.now().strftime("%Y-%m-%d")
                 prefix = f"New calendar day detected ({today_str}). Auto-dispatching first streak of the day..." if source_label == "Midnight Rollover" else "Streaks have not been sent yet today. Auto-dispatching now..."
                 self.log(f"[{source_label}] {prefix}")
-                self.trigger_scheduled_run()
+                self.trigger_scheduled_run(allow_sleep=False)
             else:
                 self.log(f"[{source_label}] All streaks already sent for today. Zero duplicates needed.")
         except Exception as e:
             self.log(f"[{source_label}] Notice: {e}")
 
     def _check_day_rollover(self):
+        self._pending_wake_rollover_id = None
+        self._pending_first_of_day_retry_id = None
         self._run_first_of_day_check("Midnight Rollover", self._check_day_rollover)
 
     def _check_startup_catchup(self):
+        self._pending_startup_catchup_id = None
+        self._pending_first_of_day_retry_id = None
+        if datetime.now().strftime("%H:%M") < self._get_rollover_time_safe():
+            return
         self._run_first_of_day_check("Startup", self._check_startup_catchup)
 
     def _schedule_pending_retry(self):
@@ -847,12 +928,12 @@ class MonochromeApp(ctk.CTk):
         self._pending_rollover_retry_id = None
         if not self.config.get_auto_send_on_startup() or not self.engine.is_authenticated():
             return
-        if self._is_busy:
+        if self._is_busy_or_updating():
             self._pending_rollover_retry_id = self.after(5000, self._retry_pending_dispatch)
             return
         if self._needs_streak_today():
             self.log("[Auto-Retry] Re-attempting pending streak dispatch...")
-            self.trigger_scheduled_run()
+            self.trigger_scheduled_run(allow_sleep=False)
 
     def _toggle_boot_launch(self):
         enabled = self.boot_launch_var.get()
@@ -914,6 +995,12 @@ class MonochromeApp(ctk.CTk):
 
         if rollover_fmt != old_rollover and datetime.now().strftime("%H:%M") < rollover_fmt:
             self._rollover_done_day = None
+            done_setter = getattr(self.config, "set_last_rollover_done_day", None)
+            if callable(done_setter):
+                try:
+                    done_setter(None)
+                except Exception:
+                    pass
             self._rollover_retry_count = 0
 
         self._update_today_summary()
@@ -926,10 +1013,9 @@ class MonochromeApp(ctk.CTk):
         self.log(f"Saved {len(lines)} custom message templates.")
 
     def _trigger_login(self):
-        if self._is_busy:
+        if not self._try_acquire_busy():
             self.log("An operation is already in progress. Please wait.")
             return
-        self._is_busy = True
         threading.Thread(target=self._run_login, daemon=True).start()
 
     def _run_login(self):
@@ -941,17 +1027,16 @@ class MonochromeApp(ctk.CTk):
         except Exception as e:
             self.log(f"Login error: {e}")
         finally:
-            self._is_busy = False
+            self._release_busy()
         if ok:
             self.post_to_main(self._refresh_friends)
             self.post_to_main(self._check_startup_catchup)
 
     def _refresh_friends(self):
-        if self._is_busy:
+        if not self._try_acquire_busy():
             self.log("An operation is already in progress. Please wait.")
             return
         self._last_auto_refresh_attempt_ts = time.time()
-        self._is_busy = True
         threading.Thread(target=self._run_refresh_friends, daemon=True).start()
 
     def _run_refresh_friends(self):
@@ -965,49 +1050,80 @@ class MonochromeApp(ctk.CTk):
                     self.log("No conversations returned from inbox; existing friend selections preserved.")
                 return
 
-            existing = self.config.get_friend_targets()
-            new_targets = {}
-            for c in convs:
-                prev_enabled = existing.get(c["id"], {}).get("enabled", False)
-                last_sent = existing.get(c["id"], {}).get("last_sent")
-                new_targets[c["id"]] = {"name": c["name"], "enabled": prev_enabled, "last_sent": last_sent}
+            merger = getattr(self.config, "merge_fetched_conversations", None)
+            if callable(merger):
+                merger(convs, record_sync=True)
+            else:
+                existing = self.config.get_friend_targets()
+                new_targets = {}
+                for c in convs:
+                    prev_enabled = existing.get(c["id"], {}).get("enabled", False)
+                    last_sent = existing.get(c["id"], {}).get("last_sent")
+                    new_targets[c["id"]] = {"name": c["name"], "enabled": prev_enabled, "last_sent": last_sent}
 
-            # Preserve previously selected friends not visible in the current inbox slice
-            for uid, info in existing.items():
-                if uid not in new_targets and info.get("enabled", False):
-                    new_targets[uid] = info
+                for uid, info in existing.items():
+                    if uid not in new_targets and info.get("enabled", False):
+                        new_targets[uid] = info
 
-            self.config.set_all_friend_targets(new_targets)
-            rec = getattr(self.config, "record_inbox_synced", None)
-            if callable(rec):
-                rec()
+                self.config.set_all_friend_targets(new_targets)
+                rec = getattr(self.config, "record_inbox_synced", None)
+                if callable(rec):
+                    rec()
             self.post_to_main(self._populate_friends_list)
             self.log(f"Loaded {len(convs)} direct message friends.")
         except Exception as e:
             self.log(f"Fetch error: {e}")
         finally:
-            self._is_busy = False
+            self._release_busy()
             self.post_to_main(self._update_status_indicator)
 
-    def trigger_scheduled_run(self):
-        """Coordinate scheduled run avoiding collision with ongoing operations."""
-        if self._is_busy:
-            self.log("Scheduled run deferred - engine currently busy.")
-            return
-        self._is_busy = True
-        threading.Thread(target=self._run_scheduled_streaks, daemon=True).start()
+    def _retry_deferred_scheduled_run(self, allow_sleep: bool = False):
+        self._pending_scheduled_retry_id = None
+        self.trigger_scheduled_run(allow_sleep=allow_sleep)
 
-    def _run_scheduled_streaks(self):
+    def trigger_scheduled_run(self, allow_sleep: bool = False):
+        """Coordinate scheduled run avoiding collision with ongoing operations."""
+        if not self._try_acquire_busy():
+            self.log("Scheduled run deferred - engine currently busy. Retrying in 30s...")
+
+            def _schedule_retry():
+                self._cancel_timer("_pending_scheduled_retry_id")
+                self._pending_scheduled_retry_id = self.after(
+                    SCHEDULED_BUSY_RETRY_MS,
+                    lambda: self._retry_deferred_scheduled_run(allow_sleep=allow_sleep),
+                )
+
+            if threading.current_thread() is threading.main_thread():
+                _schedule_retry()
+            else:
+                self.post_to_main(_schedule_retry)
+            return
+
+        self._cancel_timer("_pending_scheduled_retry_id")
+        threading.Thread(
+            target=self._run_scheduled_streaks,
+            kwargs={"allow_sleep": allow_sleep},
+            daemon=True,
+        ).start()
+
+    def _run_scheduled_streaks(self, allow_sleep: bool = False):
         retry_scheduled = False
+        dispatch_succeeded = False
         try:
             self.log("Starting scheduled streak dispatch...")
-            self.engine.dispatch_streaks_to_targets(force=False, log_callback=self.log)
+            results = self.engine.dispatch_streaks_to_targets(force=False, log_callback=self.log)
             self.post_to_main(self._populate_friends_list)
             self.log("Scheduled streak dispatch complete.")
+            all_sent_ok = (not isinstance(results, dict)) or all(bool(v) for v in results.values())
+            dispatch_succeeded = (
+                not getattr(self.engine, "is_session_expired", False)
+                and all_sent_ok
+                and not self._needs_streak_today()
+            )
         except Exception as e:
             self.log(f"Scheduled dispatch error: {e}")
         finally:
-            self._is_busy = False
+            self._release_busy()
             self.post_to_main(self._update_status_indicator)
             self.post_to_main(self._update_today_summary)
 
@@ -1028,24 +1144,23 @@ class MonochromeApp(ctk.CTk):
             else:
                 self._rollover_retry_count = 0
 
-            if not retry_scheduled:
+            if allow_sleep and dispatch_succeeded and not retry_scheduled:
                 self.post_to_main(self._trigger_delayed_sleep)
 
     def _trigger_send_selected(self):
-        if self._is_busy:
-            self.log("An operation is already in progress. Please wait.")
-            return
         targets = self.config.get_friend_targets()
         enabled = [info for info in targets.values() if info.get("enabled", False)]
         if not enabled:
             self.log("No friends selected. Please check at least one friend in the list.")
             return
+        if not self._try_acquire_busy():
+            self.log("An operation is already in progress. Please wait.")
+            return
         self.log(f"Testing first-of-day send to {len(enabled)} selected friend(s)...")
-        self._is_busy = True
         threading.Thread(target=self._run_streaks, args=(False,), daemon=True).start()
 
     def _trigger_test_startup_send(self):
-        if self._is_busy:
+        if self._is_busy_or_updating():
             self.log("An operation is already in progress. Please wait.")
             return
         targets = self.config.get_friend_targets()
@@ -1056,29 +1171,27 @@ class MonochromeApp(ctk.CTk):
         self.log("[First-of-Day Test] Evaluating auto-send for selected friends...")
         if self._needs_streak_today():
             self.log("[First-of-Day Test] Unsent streaks detected for today. Auto-dispatching now...")
-            self.trigger_scheduled_run()
+            self.trigger_scheduled_run(allow_sleep=False)
         else:
             self.log("[First-of-Day Test] [OK] All selected friends already received their streak today (zero duplicate policy active).")
             self.log("[First-of-Day Test] To force re-send to selected friends right now, click 'RUN NOW' in the header.")
 
     def _trigger_run_now(self):
-        if self._is_busy:
+        if not self._try_acquire_busy():
             self.log("An operation is already in progress. Please wait.")
             return
-        self._is_busy = True
         threading.Thread(target=self._run_streaks, args=(True,), daemon=True).start()
 
     def _trigger_group_test_selected(self):
-        if self._is_busy:
-            self.log("An operation is already in progress. Please wait.")
-            return
         targets = self.config.get_friend_targets()
         selected_count = sum(1 for info in targets.values() if info.get("enabled", False))
         if selected_count == 0:
             self.log("[GROUP TEST] Select at least one friend in FRIENDS / TARGETS first.")
             return
+        if not self._try_acquire_busy():
+            self.log("An operation is already in progress. Please wait.")
+            return
         self.log(f"[GROUP TEST] Sending test streak to {selected_count} selected friend(s)...")
-        self._is_busy = True
         threading.Thread(target=self._run_streaks, args=(True,), daemon=True).start()
 
     def _run_streaks(self, force: bool = False):
@@ -1091,12 +1204,12 @@ class MonochromeApp(ctk.CTk):
         except Exception as e:
             self.log(f"Dispatch error: {e}")
         finally:
-            self._is_busy = False
+            self._release_busy()
             self.post_to_main(self._update_status_indicator)
             self.post_to_main(self._update_today_summary)
 
     def _trigger_test_first_friend(self):
-        if self._is_busy:
+        if self._is_busy_or_updating():
             self.log("An operation is already in progress. Please wait.")
             return
         targets = self.config.get_friend_targets()
@@ -1110,10 +1223,9 @@ class MonochromeApp(ctk.CTk):
         self._trigger_test_friend(uid, name)
 
     def _trigger_test_friend(self, user_id: str, name: str):
-        if self._is_busy:
+        if not self._try_acquire_busy():
             self.log("An operation is already in progress. Please wait.")
             return
-        self._is_busy = True
         msg = self.config.get_next_message()
         threading.Thread(target=self._run_test_friend, args=(user_id, name, msg), daemon=True).start()
 
@@ -1129,7 +1241,7 @@ class MonochromeApp(ctk.CTk):
         except Exception as e:
             self.log(f"Test send error: {e}")
         finally:
-            self._is_busy = False
+            self._release_busy()
             self.post_to_main(self._update_status_indicator)
             self.post_to_main(self._update_today_summary)
 
@@ -1180,12 +1292,19 @@ class MonochromeApp(ctk.CTk):
             pass
 
     def _trigger_apply_update(self):
-        if self._is_updating or self._available_update is None:
+        if self._available_update is None:
             return
-        if self._is_busy:
+        with self._op_lock:
+            if self._is_updating:
+                return
+            if self._is_busy:
+                busy = True
+            else:
+                self._is_updating = True
+                busy = False
+        if busy:
             self.log("An operation is currently running. Please wait for it to finish before updating.")
             return
-        self._is_updating = True
         info = self._available_update
         try:
             self.update_apply_btn.configure(text="DOWNLOADING...", state="disabled")
@@ -1214,7 +1333,7 @@ class MonochromeApp(ctk.CTk):
             self.log(f"Update failed: {e}")
             self.post_to_main(lambda: self.update_apply_btn.configure(text="RETRY UPDATE", state="normal"))
         finally:
-            self._is_updating = False
+            self._release_updating()
 
     def _finish_restart_for_update(self):
         """Exit Tk mainloop cleanly so main.py's finally block tears down tray & lock socket."""

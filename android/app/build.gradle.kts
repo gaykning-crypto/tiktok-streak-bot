@@ -4,15 +4,26 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val keystorePath = System.getenv("ANDROID_KEYSTORE_PATH")?.trim()
+val keystorePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")?.trim()
+val keyAliasName = System.getenv("ANDROID_KEY_ALIAS")?.trim()
+val keyPasswordVal = System.getenv("ANDROID_KEY_PASSWORD")?.trim()
+val hasReleaseSigning = !keystorePath.isNullOrBlank() &&
+    !keystorePassword.isNullOrBlank() &&
+    !keyAliasName.isNullOrBlank() &&
+    !keyPasswordVal.isNullOrBlank()
+val allowDebugReleaseSigning = (project.findProperty("allowDebugReleaseSigning")?.toString()?.trim())
+    .equals("true", ignoreCase = true)
+
 android {
     namespace = "com.tiktokstreakbot"
     compileSdk = 35
 
-    val rawVersionName = (System.getenv("APP_VERSION_NAME") ?: "1.3.6")
+    val rawVersionName = (System.getenv("APP_VERSION_NAME") ?: "1.4.0")
         .trim()
         .removePrefix("v")
         .removePrefix("V")
-        .ifEmpty { "1.3.6" }
+        .ifEmpty { "1.4.0" }
     val versionParts = rawVersionName.substringBefore("-").split(".").mapNotNull { it.toIntOrNull() }
     val computedVersionCode = if (versionParts.isNotEmpty()) {
         val major = versionParts.getOrElse(0) { 1 }
@@ -20,7 +31,7 @@ android {
         val patch = versionParts.getOrElse(2) { 0 }
         (major * 10000 + minor * 100 + patch).coerceAtLeast(1)
     } else {
-        10306
+        10400
     }
 
     defaultConfig {
@@ -30,15 +41,6 @@ android {
         versionCode = computedVersionCode
         versionName = rawVersionName
     }
-
-    val keystorePath = System.getenv("ANDROID_KEYSTORE_PATH")?.trim()
-    val keystorePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")?.trim()
-    val keyAliasName = System.getenv("ANDROID_KEY_ALIAS")?.trim()
-    val keyPasswordVal = System.getenv("ANDROID_KEY_PASSWORD")?.trim()
-    val hasReleaseSigning = !keystorePath.isNullOrBlank() &&
-        !keystorePassword.isNullOrBlank() &&
-        !keyAliasName.isNullOrBlank() &&
-        !keyPasswordVal.isNullOrBlank()
 
     signingConfigs {
         if (hasReleaseSigning) {
@@ -54,10 +56,10 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = false
-            signingConfig = if (hasReleaseSigning) {
-                signingConfigs.getByName("release")
-            } else {
-                signingConfigs.getByName("debug")
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            } else if (allowDebugReleaseSigning) {
+                signingConfig = signingConfigs.getByName("debug")
             }
         }
         debug {
@@ -81,6 +83,23 @@ android {
 
     testOptions {
         unitTests.isReturnDefaultValues = true
+    }
+}
+
+gradle.taskGraph.whenReady {
+    val wantsReleaseBuild = allTasks.any { task ->
+        val name = task.name
+        name == "assembleRelease" ||
+            name == "bundleRelease" ||
+            name == "packageRelease" ||
+            name == "signReleaseBundle"
+    }
+    if (wantsReleaseBuild && !hasReleaseSigning && !allowDebugReleaseSigning) {
+        throw org.gradle.api.GradleException(
+            "Release signing credentials (ANDROID_KEYSTORE_PATH, ANDROID_KEYSTORE_PASSWORD, " +
+                "ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD) are required for release builds. " +
+                "Pass -PallowDebugReleaseSigning=true only for local debug-signed release testing."
+        )
     }
 }
 

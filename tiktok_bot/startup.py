@@ -8,25 +8,53 @@ APP_REG_NAME = "TikTokStreakBot"
 RUN_KEY_PATH = r"Software\Microsoft\Windows\CurrentVersion\Run"
 
 
+def _is_safe_path_str(raw: object) -> bool:
+    if not isinstance(raw, str):
+        return False
+    stripped = raw.strip()
+    if not stripped:
+        return False
+    return not any(ch in stripped for ch in ('"', "\r", "\n", "\x00"))
+
+
+def _resolve_python_gui_executable() -> Optional[str]:
+    """Prefer pythonw.exe next to sys.executable in dev mode to avoid console flash."""
+    exe_str = getattr(sys, "executable", "")
+    if not _is_safe_path_str(exe_str):
+        return None
+    exe_path = Path(exe_str)
+    if exe_path.name.lower() == "python.exe":
+        pythonw = exe_path.with_name("pythonw.exe")
+        if pythonw.is_file() and _is_safe_path_str(str(pythonw)):
+            return str(pythonw)
+    if exe_path.is_file():
+        return str(exe_path)
+    return None
+
+
 def get_target_executable_path() -> Optional[str]:
-    """Return the absolute path of the executable or script to launch at startup."""
+    """Return the validated command line to launch the app minimized at Windows login."""
     if getattr(sys, "frozen", False):
-        return f'"{sys.executable}" --minimized'
-    
-    # In dev mode, prefer downloaded or dist standalone exe if present
-    downloads_exe = Path.home() / "Downloads" / "TikTokStreakBot" / "TikTokStreakBot.exe"
-    if downloads_exe.exists():
-        return f'"{downloads_exe}" --minimized'
-    
-    dist_exe = Path(__file__).resolve().parent.parent / "dist" / "TikTokStreakBot" / "TikTokStreakBot.exe"
-    if dist_exe.exists():
+        exe_str = getattr(sys, "executable", "")
+        if not _is_safe_path_str(exe_str):
+            return None
+        exe_path = Path(exe_str)
+        if not exe_path.is_absolute():
+            return None
+        return f'"{exe_str}" --minimized'
+
+    # In dev mode, prefer repo-local built standalone exe if present
+    repo_root = Path(__file__).resolve().parent.parent
+    dist_exe = repo_root / "dist" / "TikTokStreakBot" / "TikTokStreakBot.exe"
+    if dist_exe.is_file() and _is_safe_path_str(str(dist_exe)):
         return f'"{dist_exe}" --minimized'
-    
-    # Fallback to python + main.py
+
+    # Fallback to pythonw/python launching tiktok_bot/main.py (which bootstraps repo_root on sys.path)
     main_py = Path(__file__).resolve().parent / "main.py"
-    if main_py.exists():
-        return f'"{sys.executable}" "{main_py}" --minimized'
-    
+    py_exe = _resolve_python_gui_executable()
+    if py_exe and main_py.is_file() and _is_safe_path_str(str(main_py)):
+        return f'"{py_exe}" "{main_py}" --minimized'
+
     return None
 
 

@@ -6,8 +6,9 @@ from tiktok_bot.startup import (
     is_windows_startup_enabled,
     set_windows_startup,
     APP_REG_NAME,
-    RUN_KEY_PATH
+    RUN_KEY_PATH,
 )
+
 
 def test_get_target_executable_path_frozen(monkeypatch):
     monkeypatch.setattr(sys, "frozen", True, raising=False)
@@ -15,15 +16,45 @@ def test_get_target_executable_path_frozen(monkeypatch):
     path = get_target_executable_path()
     assert path == r'"C:\Test\TikTokStreakBot.exe" --minimized'
 
+
+def test_get_target_executable_path_frozen_rejects_unsafe_path(monkeypatch):
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", 'C:\\Bad"Path\\app.exe')
+    assert get_target_executable_path() is None
+
+    monkeypatch.setattr(sys, "executable", "")
+    assert get_target_executable_path() is None
+
+
 def test_get_target_executable_path_dev(monkeypatch, tmp_path):
     monkeypatch.setattr(sys, "frozen", False, raising=False)
     path = get_target_executable_path()
     assert path is not None
     assert "python" in path.lower() or "tiktok" in path.lower()
+    assert "--minimized" in path
+
+
+def test_get_target_executable_path_dev_without_dist_uses_python_and_main(monkeypatch):
+    monkeypatch.setattr(sys, "frozen", False, raising=False)
+    orig_is_file = Path.is_file
+
+    def fake_is_file(self):
+        if self.name == "TikTokStreakBot.exe":
+            return False
+        return orig_is_file(self)
+
+    monkeypatch.setattr(Path, "is_file", fake_is_file)
+    cmd = get_target_executable_path()
+    assert cmd is not None
+    assert "main.py" in cmd
+    assert "--minimized" in cmd
+    assert "python" in cmd.lower()
+
 
 def test_is_windows_startup_enabled_non_windows(monkeypatch):
     monkeypatch.setattr(sys, "platform", "darwin")
     assert is_windows_startup_enabled() is False
+
 
 def test_is_windows_startup_enabled_windows(monkeypatch):
     monkeypatch.setattr(sys, "platform", "win32")
@@ -37,6 +68,7 @@ def test_is_windows_startup_enabled_windows(monkeypatch):
     with patch.dict("sys.modules", {"winreg": mock_winreg}):
         assert is_windows_startup_enabled() is True
         mock_winreg.QueryValueEx.assert_called_with(mock_key, APP_REG_NAME)
+
 
 def test_set_windows_startup_enable_and_disable(monkeypatch):
     monkeypatch.setattr(sys, "platform", "win32")
@@ -54,7 +86,9 @@ def test_set_windows_startup_enable_and_disable(monkeypatch):
         # Test enabling
         ok = set_windows_startup(True)
         assert ok is True
-        mock_winreg.SetValueEx.assert_called_with(mock_key, APP_REG_NAME, 0, mock_winreg.REG_SZ, r'"C:\App.exe" --minimized')
+        mock_winreg.SetValueEx.assert_called_with(
+            mock_key, APP_REG_NAME, 0, mock_winreg.REG_SZ, r'"C:\App.exe" --minimized'
+        )
 
         # Test disabling
         ok = set_windows_startup(False)

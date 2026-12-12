@@ -5,7 +5,9 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.os.SystemClock
 import com.tiktokstreakbot.data.AppConfig
+import java.time.LocalTime
 import java.time.ZonedDateTime
 
 class StreakAlarmScheduler(private val context: Context) : AlarmSchedulerPort {
@@ -22,30 +24,38 @@ class StreakAlarmScheduler(private val context: Context) : AlarmSchedulerPort {
         }
 
         val now = ZonedDateTime.now()
-        val dailyAt = RolloverCalculator.nextTriggerMillis(config.schedule.time, now)
-        val rolloverAt = RolloverCalculator.nextTriggerMillis(config.schedule.rolloverTime, now)
+        val dailyAt = RolloverCalculator.nextSafeRescheduleMillis(config.schedule.time, now)
+        val rolloverAt = RolloverCalculator.nextSafeRescheduleMillis(
+            timeHHMM = config.schedule.rolloverTime,
+            now = now,
+            fallback = LocalTime.MIDNIGHT
+        )
 
         scheduleExactOrFallback(
+            alarmType = AlarmManager.RTC_WAKEUP,
             triggerAtMillis = dailyAt,
             pendingIntent = buildAlarmIntent(REQ_DAILY_SCHEDULE, AlarmReceiver.TRIGGER_DAILY, 0)
         )
         scheduleExactOrFallback(
+            alarmType = AlarmManager.RTC_WAKEUP,
             triggerAtMillis = rolloverAt,
             pendingIntent = buildAlarmIntent(REQ_ROLLOVER, AlarmReceiver.TRIGGER_ROLLOVER, 0)
         )
     }
 
     override fun scheduleRetry(attempt: Int, delayMillis: Long) {
-        val triggerAt = System.currentTimeMillis() + delayMillis
+        val triggerAt = SystemClock.elapsedRealtime() + delayMillis.coerceAtLeast(0L)
         scheduleExactOrFallback(
+            alarmType = AlarmManager.ELAPSED_REALTIME_WAKEUP,
             triggerAtMillis = triggerAt,
             pendingIntent = buildAlarmIntent(REQ_RETRY, AlarmReceiver.TRIGGER_RETRY, attempt)
         )
     }
 
     override fun scheduleBootCatchup(delayMillis: Long) {
-        val triggerAt = System.currentTimeMillis() + delayMillis
+        val triggerAt = SystemClock.elapsedRealtime() + delayMillis.coerceAtLeast(0L)
         scheduleExactOrFallback(
+            alarmType = AlarmManager.ELAPSED_REALTIME_WAKEUP,
             triggerAtMillis = triggerAt,
             pendingIntent = buildAlarmIntent(REQ_BOOT_CATCHUP, AlarmReceiver.TRIGGER_BOOT_CATCHUP, 0)
         )
@@ -55,7 +65,11 @@ class StreakAlarmScheduler(private val context: Context) : AlarmSchedulerPort {
         cancelPending(REQ_RETRY)
     }
 
-    private fun scheduleExactOrFallback(triggerAtMillis: Long, pendingIntent: PendingIntent) {
+    private fun scheduleExactOrFallback(
+        alarmType: Int,
+        triggerAtMillis: Long,
+        pendingIntent: PendingIntent
+    ) {
         val canExact = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             alarmManager.canScheduleExactAlarms()
         } else {
@@ -63,12 +77,12 @@ class StreakAlarmScheduler(private val context: Context) : AlarmSchedulerPort {
         }
         try {
             if (canExact) {
-                alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pendingIntent)
+                alarmManager.setExactAndAllowWhileIdle(alarmType, triggerAtMillis, pendingIntent)
             } else {
-                alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pendingIntent)
+                alarmManager.setAndAllowWhileIdle(alarmType, triggerAtMillis, pendingIntent)
             }
         } catch (_: SecurityException) {
-            alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pendingIntent)
+            alarmManager.setAndAllowWhileIdle(alarmType, triggerAtMillis, pendingIntent)
         }
     }
 

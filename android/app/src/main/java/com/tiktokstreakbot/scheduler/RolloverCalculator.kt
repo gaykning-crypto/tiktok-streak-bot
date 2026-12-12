@@ -11,6 +11,9 @@ object RolloverCalculator {
 
     private val TIME_FMT = DateTimeFormatter.ofPattern("HH:mm")
 
+    const val DEFAULT_RESCHEDULE_LEAD_SECONDS = 10L
+    const val EARLY_ROLLOVER_CUSHION_MS = 50L
+
     fun parseTimeOrDefault(value: String, fallback: LocalTime): LocalTime {
         return try {
             LocalTime.parse(value.trim(), TIME_FMT)
@@ -19,13 +22,40 @@ object RolloverCalculator {
         }
     }
 
-    fun nextTriggerMillis(timeHHMM: String, now: ZonedDateTime): Long {
-        val targetTime = parseTimeOrDefault(timeHHMM, LocalTime.of(23, 0))
-        var candidate = now.with(targetTime).withSecond(0).withNano(0)
-        if (!candidate.isAfter(now)) {
-            candidate = candidate.plusDays(1)
+    fun nextTriggerMillis(
+        timeHHMM: String,
+        now: ZonedDateTime,
+        fallback: LocalTime = LocalTime.of(23, 0)
+    ): Long {
+        val targetTime = parseTimeOrDefault(timeHHMM, fallback)
+        val todayCandidate = now.toLocalDate().atTime(targetTime).atZone(now.zone)
+        val candidate = if (todayCandidate.isAfter(now)) {
+            todayCandidate
+        } else {
+            now.toLocalDate().plusDays(1).atTime(targetTime).atZone(now.zone)
         }
         return candidate.toInstant().toEpochMilli()
+    }
+
+    fun nextSafeRescheduleMillis(
+        timeHHMM: String,
+        now: ZonedDateTime,
+        leadSeconds: Long = DEFAULT_RESCHEDULE_LEAD_SECONDS,
+        fallback: LocalTime = LocalTime.of(23, 0)
+    ): Long {
+        val safeNow = now.plusSeconds(leadSeconds.coerceAtLeast(0L))
+        return nextTriggerMillis(timeHHMM, safeNow, fallback)
+    }
+
+    fun earlyRolloverWaitMillis(
+        rolloverTimeHHMM: String,
+        now: ZonedDateTime,
+        windowMillis: Long = DEFAULT_RESCHEDULE_LEAD_SECONDS * 1000L,
+        cushionMillis: Long = EARLY_ROLLOVER_CUSHION_MS
+    ): Long {
+        val nextRolloverMs = nextTriggerMillis(rolloverTimeHHMM, now, fallback = LocalTime.MIDNIGHT)
+        val deltaMs = nextRolloverMs - now.toInstant().toEpochMilli()
+        return if (deltaMs in 1L..windowMillis) deltaMs + cushionMillis else 0L
     }
 
     fun shouldRunBootRolloverCatchup(
@@ -43,7 +73,7 @@ object RolloverCalculator {
         if (!config.schedule.enabled) return "SCHEDULE PAUSED"
 
         val dailyMs = nextTriggerMillis(config.schedule.time, now)
-        val rolloverMs = nextTriggerMillis(config.schedule.rolloverTime, now)
+        val rolloverMs = nextTriggerMillis(config.schedule.rolloverTime, now, fallback = LocalTime.MIDNIGHT)
 
         val (targetMs, tag) = if (dailyMs <= rolloverMs) {
             dailyMs to "Daily ${config.schedule.time}"

@@ -14,6 +14,12 @@ data class AppUpdateInfo(
     val htmlUrl: String
 )
 
+sealed class UpdateCheckResult {
+    data class Available(val info: AppUpdateInfo) : UpdateCheckResult()
+    data object UpToDate : UpdateCheckResult()
+    data class Error(val message: String) : UpdateCheckResult()
+}
+
 object UpdateChecker {
 
     const val GITHUB_REPO = "gaykning-crypto/tiktok-streak-bot"
@@ -30,7 +36,17 @@ object UpdateChecker {
         if (raw.isNullOrBlank()) return null
         val cleaned = raw.trim().removePrefix("v").removePrefix("V")
         if (cleaned.isEmpty()) return null
-        val parts = cleaned.split(".")
+        val dashIdx = cleaned.indexOf('-')
+        val core = if (dashIdx >= 0) {
+            val suffix = cleaned.substring(dashIdx + 1)
+            if (suffix.isEmpty()) return null
+            cleaned.substring(0, dashIdx)
+        } else {
+            cleaned
+        }
+        if (core.isEmpty()) return null
+        val parts = core.split(".")
+        if (dashIdx >= 0 && parts.size < 3) return null
         val nums = ArrayList<Int>(parts.size)
         for (part in parts) {
             if (part.isEmpty() || !part.all { it.isDigit() }) return null
@@ -48,7 +64,13 @@ object UpdateChecker {
             val l = if (i < lat.size) lat[i] else 0
             if (l != c) return l > c
         }
-        return false
+        val curHasPrerelease = current?.trim()?.removePrefix("v")?.removePrefix("V")?.contains('-') == true
+        val latHasPrerelease = latest?.trim()?.removePrefix("v")?.removePrefix("V")?.contains('-') == true
+        return curHasPrerelease && !latHasPrerelease
+    }
+
+    fun isCompleteDownload(downloadedBytes: Long, contentLengthBytes: Long): Boolean {
+        return downloadedBytes > 0L && (contentLengthBytes <= 0L || downloadedBytes == contentLengthBytes)
     }
 
     fun isTrustedDownloadUrl(url: String?): Boolean {
@@ -106,7 +128,11 @@ object UpdateChecker {
     }
 
     fun checkForUpdate(currentVersion: String, timeoutMs: Int = 8_000): AppUpdateInfo? {
-        return runCatching {
+        return (checkForUpdateResult(currentVersion, timeoutMs) as? UpdateCheckResult.Available)?.info
+    }
+
+    fun checkForUpdateResult(currentVersion: String, timeoutMs: Int = 8_000): UpdateCheckResult {
+        return try {
             val conn = (URL(RELEASES_API_URL).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = timeoutMs
@@ -115,13 +141,22 @@ object UpdateChecker {
                 setRequestProperty("User-Agent", "TikTokStreakBot-Android/$currentVersion")
             }
             try {
-                if (conn.responseCode !in 200..299) return@runCatching null
+                val code = conn.responseCode
+                if (code !in 200..299) {
+                    return UpdateCheckResult.Error("GitHub Releases returned HTTP $code")
+                }
                 val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-                parseLatestReleaseJson(body, currentVersion)
+                if (runCatching { JSONObject(body) }.isFailure) {
+                    return UpdateCheckResult.Error("Invalid response from GitHub Releases")
+                }
+                val found = parseLatestReleaseJson(body, currentVersion)
+                if (found != null) UpdateCheckResult.Available(found) else UpdateCheckResult.UpToDate
             } finally {
                 conn.disconnect()
             }
-        }.getOrNull()
+        } catch (_: Exception) {
+            UpdateCheckResult.Error("Could not reach GitHub Releases")
+        }
     }
 
     fun downloadApk(
@@ -133,64 +168,81 @@ object UpdateChecker {
         require(isTrustedDownloadUrl(url)) { "Untrusted APK download URL: $url" }
         destFile.parentFile?.mkdirs()
         val tmpFile = File(destFile.parentFile, "${destFile.name}.tmp")
+        if (tmpFile.exists()) {
+            runCatching { tmpFile.delete() }
+        }
 
-        var currentUrl = url
-        var redirects = 0
-        while (true) {
-            require(isTrustedDownloadUrl(currentUrl)) { "Blocked redirect to untrusted host: $currentUrl" }
-            val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                instanceFollowRedirects = false
-                connectTimeout = timeoutMs
-                readTimeout = timeoutMs
-                setRequestProperty("User-Agent", "TikTokStreakBot-Android")
-            }
-            try {
-                val code = conn.responseCode
-                if (code in setOf(301, 302, 303, 307, 308)) {
-                    val location = conn.getHeaderField("Location")
-                        ?: error("Redirect missing Location header")
-                    if (++redirects > MAX_REDIRECTS) error("Too many redirects while downloading APK")
-                    currentUrl = URI(currentUrl).resolve(location).toString()
-                    continue
+        try {
+            var currentUrl = url
+            var redirects = 0
+            while (true) {
+                require(isTrustedDownloadUrl(currentUrl)) { "Blocked redirect to untrusted host: $currentUrl" }
+                val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    instanceFollowRedirects = false
+                    connectTimeout = timeoutMs
+                    readTimeout = timeoutMs
+                    setRequestProperty("User-Agent", "TikTokStreakBot-Android")
                 }
-                if (code !in 200..299) {
-                    error("APK download failed with HTTP $code")
-                }
+                try {
+                    val code = conn.responseCode
+                    if (code in setOf(301, 302, 303, 307, 308)) {
+                        val location = conn.getHeaderField("Location")
+                            ?: error("Redirect missing Location header")
+                        if (++redirects > MAX_REDIRECTS) error("Too many redirects while downloading APK")
+                        currentUrl = URI(currentUrl).resolve(location).toString()
+                        continue
+                    }
+                    if (code !in 200..299) {
+                        error("APK download failed with HTTP $code")
+                    }
 
-                val totalBytes = conn.contentLengthLong
-                var downloaded = 0L
-                var lastPct = -1
-                conn.inputStream.use { input ->
-                    FileOutputStream(tmpFile).use { output ->
-                        val buffer = ByteArray(16 * 1024)
-                        while (true) {
-                            val read = input.read(buffer)
-                            if (read < 0) break
-                            if (read == 0) continue
-                            output.write(buffer, 0, read)
-                            downloaded += read
-                            if (totalBytes > 0L) {
-                                val pct = ((downloaded * 100L) / totalBytes).toInt().coerceIn(0, 100)
-                                if (pct != lastPct) {
-                                    lastPct = pct
-                                    onProgress(pct)
+                    val totalBytes = conn.contentLengthLong
+                    var downloaded = 0L
+                    var lastPct = -1
+                    conn.inputStream.use { input ->
+                        FileOutputStream(tmpFile).use { output ->
+                            val buffer = ByteArray(16 * 1024)
+                            while (true) {
+                                val read = input.read(buffer)
+                                if (read < 0) break
+                                if (read == 0) continue
+                                output.write(buffer, 0, read)
+                                downloaded += read
+                                if (totalBytes > 0L) {
+                                    val pct = ((downloaded * 100L) / totalBytes).toInt().coerceIn(0, 100)
+                                    if (pct != lastPct) {
+                                        lastPct = pct
+                                        onProgress(pct)
+                                    }
                                 }
                             }
+                            output.fd.sync()
                         }
                     }
-                }
-                if (lastPct < 100) onProgress(100)
 
-                if (destFile.exists()) destFile.delete()
-                if (!tmpFile.renameTo(destFile)) {
-                    tmpFile.copyTo(destFile, overwrite = true)
-                    tmpFile.delete()
+                    if (!isCompleteDownload(downloaded, totalBytes)) {
+                        if (downloaded <= 0L) {
+                            error("Downloaded APK file is empty")
+                        } else {
+                            error("Incomplete APK download ($downloaded of $totalBytes bytes)")
+                        }
+                    }
+                    if (lastPct < 100) onProgress(100)
+
+                    if (destFile.exists()) destFile.delete()
+                    if (!tmpFile.renameTo(destFile)) {
+                        tmpFile.copyTo(destFile, overwrite = true)
+                        tmpFile.delete()
+                    }
+                    return destFile
+                } finally {
+                    conn.disconnect()
                 }
-                return destFile
-            } finally {
-                conn.disconnect()
             }
+        } catch (t: Throwable) {
+            runCatching { tmpFile.delete() }
+            throw t
         }
     }
 

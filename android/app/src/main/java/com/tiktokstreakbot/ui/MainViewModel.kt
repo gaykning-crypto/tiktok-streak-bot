@@ -15,6 +15,7 @@ import com.tiktokstreakbot.scheduler.DispatchForegroundService
 import com.tiktokstreakbot.scheduler.RolloverCalculator
 import com.tiktokstreakbot.updater.ApkInstaller
 import com.tiktokstreakbot.updater.AppUpdateInfo
+import com.tiktokstreakbot.updater.UpdateCheckResult
 import com.tiktokstreakbot.updater.UpdateChecker
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -22,6 +23,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -66,8 +68,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _updateState = MutableStateFlow<UpdateUiState>(UpdateUiState.Idle)
     val updateState: StateFlow<UpdateUiState> = _updateState.asStateFlow()
     private val updateCheckInFlight = AtomicBoolean(false)
+    private val uiActive = MutableStateFlow(true)
     @Volatile
     private var lastAutoRefreshAttemptMs: Long = 0L
+    @Volatile
+    private var lastRefreshTriggerMs: Long = 0L
 
     val appVersion: String = BuildConfig.VERSION_NAME
 
@@ -77,9 +82,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         checkForUpdates(manual = false)
     }
 
+    fun setUiActive(active: Boolean) {
+        uiActive.value = active
+    }
+
     private fun startCountdownLoop() {
         viewModelScope.launch {
             while (true) {
+                uiActive.first { it }
                 try {
                     val now = ZonedDateTime.now()
                     _todayDate.value = now.toLocalDate().format(DateTimeFormatter.ISO_LOCAL_DATE)
@@ -99,6 +109,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun startAuthSyncLoop() {
         viewModelScope.launch {
             while (true) {
+                uiActive.first { it }
                 try {
                     app.sessionStore.refreshAuthState()
                     _statusPulse.value = true
@@ -118,11 +129,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _permissions.value = PermissionHelper.check(app)
     }
 
+    fun refreshPermissionsAndRescheduleIfChanged() {
+        val previous = _permissions.value
+        val current = PermissionHelper.check(app)
+        _permissions.value = current
+        if (current.exactAlarmsAllowed != previous.exactAlarmsAllowed) {
+            runCatching { app.alarmScheduler.rescheduleAll(app.configStore.getConfig()) }
+            if (current.exactAlarmsAllowed) {
+                app.logStore.append("Exact Alarms permission granted — upgraded scheduled alarms.")
+            }
+        }
+    }
+
     fun refreshAuthNow() {
         app.sessionStore.refreshAuthState()
     }
 
     fun logout() {
+        if (isRunning.value) return
         app.sessionStore.clearSession()
         app.logStore.append("Disconnected TikTok session.")
     }
@@ -132,7 +156,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun refreshInbox() {
-        lastAutoRefreshAttemptMs = System.currentTimeMillis()
+        if (isRunning.value) return
+        val nowMs = System.currentTimeMillis()
+        if (nowMs - lastRefreshTriggerMs < REFRESH_DEBOUNCE_MS) return
+        lastRefreshTriggerMs = nowMs
+        lastAutoRefreshAttemptMs = nowMs
         DispatchForegroundService.startRefreshInbox(app)
     }
 
@@ -142,6 +170,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (!ConfigStore.isInboxSyncDue(cfg)) return
         val nowMs = System.currentTimeMillis()
         if (nowMs - lastAutoRefreshAttemptMs < AUTO_REFRESH_ATTEMPT_COOLDOWN_MS) return
+        if (nowMs - lastRefreshTriggerMs < REFRESH_DEBOUNCE_MS) return
+        lastRefreshTriggerMs = nowMs
         lastAutoRefreshAttemptMs = nowMs
         val hours = ConfigStore.normalizeAutoRefreshHours(cfg.schedule.inboxAutoRefreshHours)
         val reason = if (cfg.schedule.lastInboxSync.isNullOrBlank()) "first sync" else "last sync > ${hours}h ago"
@@ -234,20 +264,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             try {
-                val found = withContext(Dispatchers.IO) {
-                    UpdateChecker.checkForUpdate(currentVersion = appVersion)
+                val result = withContext(Dispatchers.IO) {
+                    UpdateChecker.checkForUpdateResult(currentVersion = appVersion)
                 }
                 if (_updateState.value is UpdateUiState.Downloading) return@launch
-                if (found != null) {
-                    _updateState.value = UpdateUiState.Available(found)
-                    app.logStore.append("Update available: v${found.version} (current v$appVersion).")
-                } else if (manual) {
-                    if (previousState is UpdateUiState.Available) {
-                        _updateState.value = previousState
-                        app.logStore.append("Could not reach GitHub Releases; keeping v${previousState.info.version} update ready.")
-                    } else {
-                        _updateState.value = UpdateUiState.UpToDate
-                        app.logStore.append("Up to date (v$appVersion) or GitHub Releases unreachable.")
+                when (result) {
+                    is UpdateCheckResult.Available -> {
+                        _updateState.value = UpdateUiState.Available(result.info)
+                        app.logStore.append("Update available: v${result.info.version} (current v$appVersion).")
+                    }
+                    UpdateCheckResult.UpToDate -> {
+                        if (manual) {
+                            _updateState.value = UpdateUiState.UpToDate
+                            app.logStore.append("Up to date (v$appVersion).")
+                        }
+                    }
+                    is UpdateCheckResult.Error -> {
+                        if (manual) {
+                            if (previousState is UpdateUiState.Available) {
+                                _updateState.value = previousState
+                                app.logStore.append("${result.message}; keeping v${previousState.info.version} update ready.")
+                            } else {
+                                _updateState.value = UpdateUiState.Error(null, result.message)
+                                app.logStore.append("✗ Update check failed: ${result.message}")
+                            }
+                        }
                     }
                 }
             } finally {
@@ -309,5 +350,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     companion object {
         private const val AUTO_REFRESH_ATTEMPT_COOLDOWN_MS = 5 * 60 * 1000L
+        private const val REFRESH_DEBOUNCE_MS = 3_000L
     }
 }

@@ -14,15 +14,23 @@ class BootReceiver : BroadcastReceiver() {
         if (action != Intent.ACTION_BOOT_COMPLETED &&
             action != Intent.ACTION_MY_PACKAGE_REPLACED &&
             action != Intent.ACTION_TIME_CHANGED &&
-            action != Intent.ACTION_TIMEZONE_CHANGED
+            action != Intent.ACTION_TIMEZONE_CHANGED &&
+            action != ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED
         ) {
             return
         }
 
         val app = context.applicationContext as TikTokStreakApp
         val cfg = app.configStore.getConfig()
-        app.alarmScheduler.rescheduleAll(cfg)
+        runCatching { app.alarmScheduler.rescheduleAll(cfg) }
 
+        if (action == ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED) {
+            app.logStore.append("Exact alarm permission changed — rescheduled alarms.")
+            return
+        }
+
+        // Only run boot catch-up after an actual device boot, not on app update or time/timezone changes.
+        if (action != Intent.ACTION_BOOT_COMPLETED) return
         if (!cfg.schedule.enabled || !cfg.schedule.autoSendOnBoot) return
 
         val now = ZonedDateTime.now()
@@ -33,10 +41,16 @@ class BootReceiver : BroadcastReceiver() {
             lastRolloverDoneDay = cfg.schedule.lastRolloverDoneDay
         )
 
-        if (shouldCatchup && app.configStore.hasPendingStreaksToday(today)) {
-            app.logStore.append("Device booted/time updated with pending streaks — scheduling catch-up in 15s.")
+        if (shouldCatchup && app.configStore.hasRetryablePendingStreaksToday(today)) {
+            app.logStore.append("Device booted with pending streaks — scheduling catch-up in 15s.")
             // Schedule +15s alarm (avoids Android 15 BOOT_COMPLETED dataSync FGS restriction & waits for network)
-            app.alarmScheduler.scheduleBootCatchup(delayMillis = 15_000L)
+            runCatching { app.alarmScheduler.scheduleBootCatchup(delayMillis = 15_000L) }
         }
+    }
+
+    companion object {
+        // Matches AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED (API 31+)
+        const val ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED =
+            "android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED"
     }
 }

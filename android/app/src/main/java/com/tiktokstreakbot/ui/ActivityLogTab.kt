@@ -143,19 +143,17 @@ fun ActivityLogTab(
 
         Spacer(modifier = Modifier.height(6.dp))
 
-        SelectionContainer(
+        LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
                 .background(MonoColors.PanelBg, RoundedCornerShape(4.dp))
                 .border(1.dp, MonoColors.Border, RoundedCornerShape(4.dp))
-                .padding(8.dp)
+                .padding(8.dp),
+            reverseLayout = true
         ) {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                reverseLayout = true
-            ) {
-                val reversed = logs.asReversed()
-                items(reversed) { entry ->
+            val reversed = logs.asReversed()
+            items(reversed, key = { it.id }) { entry ->
+                SelectionContainer {
                     Text(
                         text = "[${entry.timestamp}] ${entry.message}",
                         color = MonoColors.TextWhite,

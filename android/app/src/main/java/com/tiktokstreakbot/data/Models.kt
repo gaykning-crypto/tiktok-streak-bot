@@ -47,7 +47,8 @@ data class FriendTarget(
     val lastMessagePreview: String? = null,
     val lastStatus: String? = null,
     val lastStatusOk: Boolean? = null,
-    val lastStatusDate: String? = null
+    val lastStatusDate: String? = null,
+    val lastUncertainDate: String? = null
 )
 
 data class ConversationSummary(
@@ -65,7 +66,8 @@ data class AppConfig(
 
 data class LogEntry(
     val timestamp: String,
-    val message: String
+    val message: String,
+    val id: Long = 0L
 )
 
 data class DispatchResult(
