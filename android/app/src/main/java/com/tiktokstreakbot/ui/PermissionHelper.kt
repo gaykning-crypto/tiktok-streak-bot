@@ -3,6 +3,7 @@ package com.tiktokstreakbot.ui
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.AlarmManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -72,6 +73,43 @@ object PermissionHelper {
     fun notificationSettingsIntent(context: Context): Intent {
         return Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
             putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+        }
+    }
+
+    fun appDetailsSettingsIntent(context: Context): Intent {
+        return Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+            data = Uri.parse("package:${context.packageName}")
+        }
+    }
+
+    fun isXiaomiDevice(): Boolean {
+        val mfg = (Build.MANUFACTURER ?: "").lowercase()
+        val brand = (Build.BRAND ?: "").lowercase()
+        return mfg.contains("xiaomi") ||
+            brand.contains("xiaomi") ||
+            brand.contains("redmi") ||
+            brand.contains("poco")
+    }
+
+    fun openXiaomiAutostartOrAppSettings(context: Context) {
+        val candidates = listOf(
+            Intent().apply {
+                component = ComponentName(
+                    "com.miui.securitycenter",
+                    "com.miui.permcenter.autostart.AutoStartManagementActivity"
+                )
+            },
+            Intent("miui.intent.action.OP_AUTO_START").apply {
+                addCategory(Intent.CATEGORY_DEFAULT)
+            },
+            appDetailsSettingsIntent(context)
+        )
+        for (intent in candidates) {
+            val launched = runCatching {
+                context.startActivity(intent)
+                true
+            }.getOrDefault(false)
+            if (launched) return
         }
     }
 }

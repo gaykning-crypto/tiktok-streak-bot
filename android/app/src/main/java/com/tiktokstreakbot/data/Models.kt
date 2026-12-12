@@ -48,13 +48,15 @@ data class FriendTarget(
     val lastStatus: String? = null,
     val lastStatusOk: Boolean? = null,
     val lastStatusDate: String? = null,
-    val lastUncertainDate: String? = null
+    val lastUncertainDate: String? = null,
+    val handle: String? = null
 )
 
 data class ConversationSummary(
     val id: String,
     val name: String,
-    val lastMessagePreview: String? = null
+    val lastMessagePreview: String? = null,
+    val handle: String? = null
 )
 
 data class AppConfig(

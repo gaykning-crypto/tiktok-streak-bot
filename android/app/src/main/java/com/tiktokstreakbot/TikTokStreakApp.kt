@@ -41,11 +41,30 @@ class TikTokStreakApp : Application() {
         webViewEngine = TikTokWebViewEngine(this, configStore, sessionStore)
 
         val connectivity = object : ConnectivityPort {
-            override fun isOnline(): Boolean = runCatching {
+            private fun inspectNetwork(): Pair<Boolean, Boolean> = runCatching {
                 val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-                val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return@runCatching false
-                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-            }.getOrDefault(false)
+                val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return@runCatching (false to false)
+                val hasInternet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                val isValidated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                hasInternet to (hasInternet && isValidated)
+            }.getOrDefault(false to false)
+
+            override fun isOnline(): Boolean = inspectNetwork().first
+
+            override suspend fun awaitOnline(timeoutMs: Long): Boolean {
+                val initial = inspectNetwork()
+                if (initial.second) return true
+                if (timeoutMs <= 0L) return initial.first
+                val deadline = System.currentTimeMillis() + timeoutMs
+                var sawInternet = initial.first
+                while (System.currentTimeMillis() < deadline) {
+                    kotlinx.coroutines.delay(500L)
+                    val cur = inspectNetwork()
+                    if (cur.second) return true
+                    sawInternet = cur.first
+                }
+                return sawInternet
+            }
         }
 
         coordinator = DispatchCoordinator(

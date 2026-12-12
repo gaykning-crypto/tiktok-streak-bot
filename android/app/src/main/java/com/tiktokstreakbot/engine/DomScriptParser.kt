@@ -26,7 +26,23 @@ object DomScriptParser {
     data class ActiveHeaderResult(
         val found: Boolean,
         val name: String = "",
-        val rawText: String = ""
+        val rawText: String = "",
+        val handle: String = ""
+    )
+
+    data class ConversationRowInspection(
+        val found: Boolean,
+        val index: Int = -1,
+        val name: String = "",
+        val preview: String = "",
+        val handle: String = ""
+    )
+
+    data class NetworkFlightState(
+        val installed: Boolean = false,
+        val inFlight: Int = 0,
+        val completedPosts: Int = 0,
+        val lastStatus: Int = 0
     )
 
     data class ComposerTextResult(
@@ -38,7 +54,8 @@ object DomScriptParser {
 
     data class MessageCountSnapshot(
         val count: Int,
-        val totalNodes: Int = -1
+        val totalNodes: Int = -1,
+        val untaggedCount: Int = 0
     )
 
     private val NOTIFICATION_ACTIVITY_PHRASES = listOf(
@@ -106,7 +123,8 @@ object DomScriptParser {
         val attrId: String,
         val name: String,
         val preview: String,
-        val slug: String
+        val slug: String,
+        val handle: String?
     )
 
     fun parseConversationsJson(rawEvalResult: String?): List<ConversationSummary> {
@@ -147,7 +165,16 @@ object DomScriptParser {
             if (attrId.isEmpty() && slug.isNotEmpty()) {
                 namesBySlug.getOrPut(slug) { HashSet() }.add(name)
             }
-            candidates.add(ParsedRow(attrId = attrId, name = name, preview = preview, slug = slug))
+            val handle = ConfigStore.normalizeHandle(obj.safeOptString("handle"))
+            candidates.add(
+                ParsedRow(
+                    attrId = attrId,
+                    name = name,
+                    preview = preview,
+                    slug = slug,
+                    handle = handle
+                )
+            )
         }
 
         val seenIds = HashSet<String>()
@@ -166,7 +193,8 @@ object DomScriptParser {
                     ConversationSummary(
                         id = convId,
                         name = row.name,
-                        lastMessagePreview = row.preview.ifEmpty { null }
+                        lastMessagePreview = row.preview.ifEmpty { null },
+                        handle = row.handle
                     )
                 )
             }
@@ -180,18 +208,67 @@ object DomScriptParser {
         return runCatching { JSONObject(text).optBoolean("found", false) }.getOrDefault(false)
     }
 
+    private fun extractHandleFromRawLines(rawText: String): String {
+        val lines = rawText.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        for (i in 1 until lines.size) {
+            val line = lines[i]
+            if (line.startsWith("@")) {
+                val norm = ConfigStore.normalizeHandle(line)
+                if (norm != null) return norm
+            }
+        }
+        return ""
+    }
+
     fun parseActiveHeaderResult(rawEvalResult: String?): ActiveHeaderResult {
         val text = unquoteJsEvalResult(rawEvalResult)
         if (text.isBlank()) return ActiveHeaderResult(found = false)
         return try {
             val obj = JSONObject(text)
+            val raw = obj.safeOptString("rawText").trim()
+            val explicitHandle = ConfigStore.normalizeHandle(obj.safeOptString("handle"))
+            val resolvedHandle = explicitHandle ?: extractHandleFromRawLines(raw)
             ActiveHeaderResult(
                 found = obj.optBoolean("found", false),
                 name = obj.safeOptString("name").trim(),
-                rawText = obj.safeOptString("rawText").trim()
+                rawText = raw,
+                handle = resolvedHandle
             )
         } catch (_: Exception) {
             ActiveHeaderResult(found = false)
+        }
+    }
+
+    fun parseConversationRowInspection(rawEvalResult: String?): ConversationRowInspection {
+        val text = unquoteJsEvalResult(rawEvalResult)
+        if (text.isBlank()) return ConversationRowInspection(found = false)
+        return try {
+            val obj = JSONObject(text)
+            ConversationRowInspection(
+                found = obj.optBoolean("found", false),
+                index = obj.optInt("index", -1),
+                name = obj.safeOptString("name").trim(),
+                preview = obj.safeOptString("preview").trim(),
+                handle = ConfigStore.normalizeHandle(obj.safeOptString("handle")).orEmpty()
+            )
+        } catch (_: Exception) {
+            ConversationRowInspection(found = false)
+        }
+    }
+
+    fun parseNetworkFlightState(rawEvalResult: String?): NetworkFlightState {
+        val text = unquoteJsEvalResult(rawEvalResult)
+        if (text.isBlank()) return NetworkFlightState()
+        return try {
+            val obj = JSONObject(text)
+            NetworkFlightState(
+                installed = obj.optBoolean("installed", false),
+                inFlight = obj.optInt("inFlight", 0).coerceAtLeast(0),
+                completedPosts = obj.optInt("completedPosts", 0).coerceAtLeast(0),
+                lastStatus = obj.optInt("lastStatus", 0)
+            )
+        } catch (_: Exception) {
+            NetworkFlightState()
         }
     }
 
@@ -212,16 +289,27 @@ object DomScriptParser {
         return stripped.takeIf { it.length >= 4 }
     }
 
-    fun doesHeaderMatchTarget(header: ActiveHeaderResult, targetName: String): Boolean {
-        val target = normalizeMatchName(targetName)
-        if (target.isEmpty() || !header.found) return false
+    fun doesHeaderMatchTarget(
+        header: ActiveHeaderResult,
+        targetName: String,
+        targetHandle: String? = null
+    ): Boolean {
+        if (!header.found) return false
         val headerName = normalizeMatchName(header.name)
         if (headerName.isEmpty() || headerName == "messages") return false
-        if (headerName == target) return true
-        val headerPrefix = extractTruncationPrefix(headerName)
-        if (headerPrefix != null && target.startsWith(headerPrefix)) return true
-        val targetPrefix = extractTruncationPrefix(target)
-        if (targetPrefix != null && headerName.startsWith(targetPrefix)) return true
+        val target = normalizeMatchName(targetName)
+        if (target.isNotEmpty()) {
+            if (headerName == target) return true
+            val headerPrefix = extractTruncationPrefix(headerName)
+            if (headerPrefix != null && target.startsWith(headerPrefix)) return true
+            val targetPrefix = extractTruncationPrefix(target)
+            if (targetPrefix != null && headerName.startsWith(targetPrefix)) return true
+        }
+        val expectedHandle = ConfigStore.normalizeHandle(targetHandle)
+        val actualHandle = ConfigStore.normalizeHandle(header.handle)
+        if (expectedHandle != null && actualHandle != null && expectedHandle == actualHandle) {
+            return true
+        }
         return false
     }
 
@@ -295,15 +383,16 @@ object DomScriptParser {
 
     fun parseMessageSnapshot(rawEvalResult: String?): MessageCountSnapshot {
         val text = unquoteJsEvalResult(rawEvalResult)
-        if (text.isBlank()) return MessageCountSnapshot(count = -1, totalNodes = -1)
+        if (text.isBlank()) return MessageCountSnapshot(count = -1, totalNodes = -1, untaggedCount = 0)
         return try {
             val obj = JSONObject(text)
             MessageCountSnapshot(
                 count = obj.optInt("count", -1),
-                totalNodes = obj.optInt("totalNodes", -1)
+                totalNodes = obj.optInt("totalNodes", -1),
+                untaggedCount = obj.optInt("untaggedCount", 0).coerceAtLeast(0)
             )
         } catch (_: Exception) {
-            MessageCountSnapshot(count = -1, totalNodes = -1)
+            MessageCountSnapshot(count = -1, totalNodes = -1, untaggedCount = 0)
         }
     }
 

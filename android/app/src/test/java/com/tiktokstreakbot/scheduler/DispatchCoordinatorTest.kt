@@ -81,6 +81,7 @@ class DispatchCoordinatorTest {
     ) : StreakEngine {
         var dispatchCalls = 0
         var lastDispatchIsTest: Boolean? = null
+        var lastDispatchTargetDate: String? = null
         var fetchCalls = 0
         var sendTestCalls = 0
         var lastTestArgs: Triple<String, String, String>? = null
@@ -92,10 +93,12 @@ class DispatchCoordinatorTest {
         override suspend fun dispatchStreaks(
             force: Boolean,
             isTest: Boolean,
+            targetDate: String?,
             onLog: (String) -> Unit
         ): DispatchResult {
             dispatchCalls++
             lastDispatchIsTest = isTest
+            lastDispatchTargetDate = targetDate
             onDispatchSuspendHook?.invoke()
             onDispatchHook?.invoke()
             return dispatchOutcome
@@ -809,5 +812,51 @@ class DispatchCoordinatorTest {
         assertEquals(listOf("Sillaphat"), summary.sentNames)
         assertEquals(listOf("PurinS."), summary.uncertainNames)
         assertTrue(summary.failedNames.isEmpty())
+    }
+
+    @Test
+    fun dozeNetworkWarmupWaitsForConnectivityOnScheduledRunAndPassesUnifiedTargetDate() = runTest {
+        val fixedNow = ZonedDateTime.of(2026, 12, 13, 0, 3, 50, 0, ZoneId.of("UTC"))
+        val config = ConfigStore(File(tempFolder.root, "config.json")).apply {
+            mergeFetchedConversations(listOf(ConversationSummary("u1", "Sillaphat")))
+            setFriendEnabled("u1", true)
+        }
+        val logs = ActivityLogStore(File(tempFolder.root, "log.json"))
+        val alarms = FakeAlarmScheduler()
+        val notifier = FakeNotifier()
+        val engine = FakeEngine(
+            dispatchOutcome = DispatchResult(sentCount = 1, sentNames = listOf("Sillaphat")),
+            onDispatchHook = { config.recordStreakSent("u1", fixedNow.toLocalDateTime()) }
+        )
+
+        var lastAwaitTimeout = -1L
+        val warmingConnectivity = object : ConnectivityPort {
+            override fun isOnline(): Boolean = false
+            override suspend fun awaitOnline(timeoutMs: Long): Boolean {
+                lastAwaitTimeout = timeoutMs
+                return timeoutMs > 0L
+            }
+        }
+
+        val coordinator = DispatchCoordinator(
+            configStore = config,
+            logStore = logs,
+            engine = engine,
+            alarmScheduler = alarms,
+            connectivity = warmingConnectivity,
+            notifier = notifier,
+            clock = { fixedNow }
+        )
+
+        val scheduledRes = coordinator.runDispatch(force = false, triggerSource = "rollover")
+        assertEquals(DispatchCoordinator.NETWORK_WARMUP_MS, lastAwaitTimeout)
+        assertEquals(1, scheduledRes.sentCount)
+        assertEquals("2026-12-13", engine.lastDispatchTargetDate)
+        assertTrue(alarms.scheduledRetries.isEmpty())
+
+        // Forced manual run uses 0ms warmup so UI responds immediately if offline
+        val manualRes = coordinator.runDispatch(force = true, triggerSource = "manual")
+        assertEquals(0L, lastAwaitTimeout)
+        assertTrue(manualRes.networkError)
     }
 }

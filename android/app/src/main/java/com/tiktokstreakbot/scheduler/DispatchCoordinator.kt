@@ -24,6 +24,7 @@ interface AlarmSchedulerPort {
 
 interface ConnectivityPort {
     fun isOnline(): Boolean
+    suspend fun awaitOnline(timeoutMs: Long = 0L): Boolean = isOnline()
 }
 
 interface AlertNotifierPort {
@@ -92,7 +93,8 @@ class DispatchCoordinator(
             val startToday = clock().toLocalDate().format(DateTimeFormatter.ISO_LOCAL_DATE)
             logStore.append("Starting streak dispatch ($triggerSource${if (retryAttempt > 0) " retry #$retryAttempt" else ""})...")
 
-            if (!connectivity.isOnline()) {
+            val warmupMs = if (force) 0L else NETWORK_WARMUP_MS
+            if (!connectivity.awaitOnline(warmupMs)) {
                 logStore.append("✗ Device appears offline.")
                 handleRetry(retryAttempt, force, startToday)
                 return DispatchResult(networkError = true)
@@ -103,7 +105,11 @@ class DispatchCoordinator(
                 alarmScheduler.cancelRetry()
             }
 
-            val result = engine.dispatchStreaks(force = force, isTest = isGroupTest) { msg ->
+            val result = engine.dispatchStreaks(
+                force = force,
+                isTest = isGroupTest,
+                targetDate = startToday
+            ) { msg ->
                 logStore.append(msg)
             }
 
@@ -290,5 +296,6 @@ class DispatchCoordinator(
         const val MAX_RETRIES = 5
         const val RETRY_DELAY_MS = 60_000L
         const val BUSY_DEFER_DELAY_MS = 20_000L
+        const val NETWORK_WARMUP_MS = 8_000L
     }
 }

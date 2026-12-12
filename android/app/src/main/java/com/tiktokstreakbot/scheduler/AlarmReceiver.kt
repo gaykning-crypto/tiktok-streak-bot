@@ -27,6 +27,10 @@ class AlarmReceiver : BroadcastReceiver() {
         }
 
         acquireHandoffWakeLock(context)
+        if (trigger == TRIGGER_DAILY || trigger == TRIGGER_ROLLOVER) {
+            // Pre-arm tomorrow's one-shot alarms immediately so a mid-run battery death or kill never drops future schedules
+            runCatching { app.alarmScheduler.rescheduleAll(app.configStore.getConfig()) }
+        }
         try {
             ContextCompat.startForegroundService(context, serviceIntent)
         } catch (e: Exception) {

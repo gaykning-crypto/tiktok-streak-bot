@@ -1,5 +1,6 @@
 package com.tiktokstreakbot.data
 
+import com.tiktokstreakbot.engine.TikTokWebViewEngine
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -376,5 +377,58 @@ class ConfigStoreTest {
         file.writeText("{broken json", Charsets.UTF_8)
         val recovered = ConfigStore(file).getConfig()
         assertEquals("Alice", recovered.friends["u1"]?.name)
+    }
+
+    @Test
+    fun persistsHandlesMigratesRenamedSlugByHandleAndSupportsThreeStateUncertainStatus() {
+        val file = File(tempFolder.root, "config.json")
+        val store = ConfigStore(file)
+        val t0 = LocalDateTime.of(2026, 12, 13, 0, 4, 0)
+
+        store.mergeFetchedConversations(
+            listOf(ConversationSummary("chat_purins", "PurinS.", "🔥", handle = "@PurinS")),
+            now = t0
+        )
+        store.setFriendEnabled("chat_purins", true)
+        store.recordDispatchOutcome(
+            userId = "chat_purins",
+            ok = false,
+            isTest = false,
+            failureReason = "unconfirmed",
+            uncertain = true,
+            now = t0
+        )
+
+        val uncertainFriend = ConfigStore(file).getConfig().friends["chat_purins"]!!
+        assertEquals("purins", uncertainFriend.handle)
+        assertEquals("? Unconfirmed · 00:04", uncertainFriend.lastStatus)
+        assertNull(uncertainFriend.lastStatusOk)
+        assertEquals("2026-12-13", uncertainFriend.lastUncertainDate)
+
+        // Pass 2 proven non-delivery clears uncertain flag cleanly
+        store.clearSendUncertain("chat_purins")
+        assertNull(store.getConfig().friends["chat_purins"]?.lastUncertainDate)
+
+        // Friend changes display nickname on TikTok ("PurinS." -> "Purin 🎄"), changing fallback slug
+        store.recordStreakSent("chat_purins", now = t0.plusMinutes(1))
+        store.mergeFetchedConversations(
+            listOf(ConversationSummary("chat_purin", "Purin 🎄", "You: 🔥", handle = "purins")),
+            now = t0.plusHours(2)
+        )
+        val afterRename = ConfigStore(file).getConfig().friends
+        assertEquals(1, afterRename.size)
+        assertNull(afterRename["chat_purins"])
+        val migrated = afterRename["chat_purin"]!!
+        assertTrue(migrated.enabled)
+        assertEquals("Purin 🎄", migrated.name)
+        assertEquals("purins", migrated.handle)
+        assertEquals(1, migrated.streakCount)
+
+        // Dynamic timeout scaling & "You: <msg>" preview helper checks
+        assertEquals(180_000L, TikTokWebViewEngine.computeDispatchTimeoutMs(2))
+        assertEquals(270_000L, TikTokWebViewEngine.computeDispatchTimeoutMs(10))
+        assertEquals(330_000L, TikTokWebViewEngine.computeDispatchTimeoutMs(25))
+        assertTrue(TikTokWebViewEngine.isExplicitYouSentPreview("You: 🔥", "🔥"))
+        assertFalse(TikTokWebViewEngine.isExplicitYouSentPreview("🔥", "🔥"))
     }
 }

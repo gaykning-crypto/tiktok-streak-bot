@@ -27,6 +27,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -228,6 +229,55 @@ fun ScheduleTab(
             modifier = Modifier.fillMaxWidth()
         ) {
             Text("SAVE SETTINGS", fontWeight = FontWeight.Bold)
+        }
+
+        val context = LocalContext.current
+        val isXiaomi = remember { PermissionHelper.isXiaomiDevice() }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(MonoColors.PanelBg, RoundedCornerShape(4.dp))
+                .border(1.dp, MonoColors.Border, RoundedCornerShape(4.dp))
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                Text(
+                    text = if (isXiaomi) "XIAOMI / HYPEROS AUTOSTART" else "UNATTENDED BACKGROUND GUARD",
+                    color = MonoColors.TextWhite,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = if (isXiaomi) {
+                        "Enable Background Autostart & disable 'Pause app activity if unused' for months-long runs."
+                    } else {
+                        "Disable 'Pause app activity if unused' in App Info for months-long runs."
+                    },
+                    color = MonoColors.TextMuted,
+                    fontSize = 10.sp,
+                    fontFamily = FontFamily.Monospace
+                )
+            }
+            OutlinedButton(
+                onClick = {
+                    if (isXiaomi) {
+                        PermissionHelper.openXiaomiAutostartOrAppSettings(context)
+                    } else {
+                        runCatching { context.startActivity(PermissionHelper.appDetailsSettingsIntent(context)) }
+                    }
+                },
+                shape = RoundedCornerShape(4.dp)
+            ) {
+                Text(
+                    text = if (isXiaomi) "AUTOSTART" else "APP INFO",
+                    color = MonoColors.TextWhite,
+                    fontSize = 11.sp
+                )
+            }
         }
 
         Row(

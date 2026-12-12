@@ -244,9 +244,20 @@ class DomScriptParserTest {
         )
         assertTrue(header.found)
         assertEquals("Sillaphat", header.name)
+        assertEquals("sillaphat", header.handle)
         assertTrue(DomScriptParser.doesHeaderMatchTarget(header, "Sillaphat"))
         assertTrue(DomScriptParser.doesHeaderMatchTarget(header, "sillaphat"))
         assertTrue(DomScriptParser.doesHeaderMatchTarget(header, "  Sillaphat\u00A0 "))
+        // Handle-based fallback match when display nickname changed ("Sillaphat" -> "Silla 🎄")
+        val renamedHeader = DomScriptParser.ActiveHeaderResult(
+            found = true,
+            name = "Silla 🎄",
+            rawText = "Silla 🎄\n@sillaphat",
+            handle = "sillaphat"
+        )
+        assertTrue(DomScriptParser.doesHeaderMatchTarget(renamedHeader, "Sillaphat", targetHandle = "sillaphat"))
+        assertFalse(DomScriptParser.doesHeaderMatchTarget(renamedHeader, "Sillaphat", targetHandle = "other_user"))
+        assertFalse(DomScriptParser.doesHeaderMatchTarget(renamedHeader, "Sillaphat", targetHandle = null))
         assertFalse(DomScriptParser.doesHeaderMatchTarget(header, "Alice"))
         assertFalse(DomScriptParser.doesHeaderMatchTarget(DomScriptParser.parseActiveHeaderResult("null"), "Sillaphat"))
         assertFalse(
@@ -308,13 +319,35 @@ class DomScriptParserTest {
             )
         )
 
-        // A-C3: Message snapshot & bubble script checks
-        assertEquals(3, DomScriptParser.parseMessageCount(JSONObject.quote("""{"count":3,"totalNodes":42}""")))
-        val snap = DomScriptParser.parseMessageSnapshot(JSONObject.quote("""{"count":3,"totalNodes":42}"""))
+        // A-C3: Message snapshot & bubble script checks (including untaggedCount for virtualized chats)
+        assertEquals(3, DomScriptParser.parseMessageCount(JSONObject.quote("""{"count":3,"totalNodes":42,"untaggedCount":1}""")))
+        val snap = DomScriptParser.parseMessageSnapshot(JSONObject.quote("""{"count":3,"totalNodes":42,"untaggedCount":1}"""))
         assertEquals(3, snap.count)
         assertEquals(42, snap.totalNodes)
+        assertEquals(1, snap.untaggedCount)
         assertEquals(-1, DomScriptParser.parseMessageCount("null"))
         assertEquals(-1, DomScriptParser.parseMessageSnapshot("null").totalNodes)
+        assertEquals(0, DomScriptParser.parseMessageSnapshot("null").untaggedCount)
+
+        val rowInspect = DomScriptParser.parseConversationRowInspection(
+            JSONObject.quote("""{"found":true,"index":0,"name":"PurinS.","preview":"You: 🔥","handle":"@PurinS"}""")
+        )
+        assertTrue(rowInspect.found)
+        assertEquals(0, rowInspect.index)
+        assertEquals("You: 🔥", rowInspect.preview)
+        assertEquals("purins", rowInspect.handle)
+
+        val netState = DomScriptParser.parseNetworkFlightState(
+            JSONObject.quote("""{"installed":true,"inFlight":1,"completedPosts":2,"lastStatus":200}""")
+        )
+        assertTrue(netState.installed)
+        assertEquals(1, netState.inFlight)
+        assertEquals(2, netState.completedPosts)
+        assertEquals(200, netState.lastStatus)
+
+        assertTrue(TikTokDomScripts.SCRIPT_INSTALL_NETWORK_OBSERVER.contains("__tsbNet"))
+        assertTrue(TikTokDomScripts.scriptInspectConversationRow("u1", "PurinS.", "purins").contains("collectConversationItems"))
+        assertTrue(TikTokDomScripts.scriptCountChatMessageMatches("🔥", markExisting = true).contains("data-tsb-pre"))
 
         // A-H3: Split paste / execCommand / beforeinput scripts
         assertTrue(TikTokDomScripts.scriptInsertViaPaste("🔥").contains("ClipboardEvent('paste'"))

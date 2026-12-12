@@ -153,10 +153,15 @@ class ConfigStore(private val configFile: File) {
             validNameCounts[norm] = (validNameCounts[norm] ?: 0) + 1
         }
         val existingLegacyByName = HashMap<String, MutableList<Map.Entry<String, FriendTarget>>>()
+        val existingByHandle = HashMap<String, MutableList<Map.Entry<String, FriendTarget>>>()
         for (entry in existing.entries) {
             if (entry.key.startsWith("chat_") || entry.key.startsWith("contact_")) {
                 val norm = entry.value.name.trim().lowercase()
                 existingLegacyByName.getOrPut(norm) { ArrayList() }.add(entry)
+            }
+            val h = normalizeHandle(entry.value.handle)
+            if (h != null) {
+                existingByHandle.getOrPut(h) { ArrayList() }.add(entry)
             }
         }
 
@@ -164,6 +169,7 @@ class ConfigStore(private val configFile: File) {
             val cleanName = conv.name.trim()
             val normName = cleanName.lowercase()
             val cleanPreview = conv.lastMessagePreview?.trim()?.ifEmpty { null }
+            val cleanHandle = normalizeHandle(conv.handle)
             var prev = existing[conv.id]
 
             // Unambiguous legacy fallback ID migration (handles both brand-new real ID and pre-existing duplicate)
@@ -184,8 +190,19 @@ class ConfigStore(private val configFile: File) {
                         lastStatus = prev.lastStatus ?: legacy.value.lastStatus,
                         lastStatusOk = prev.lastStatusOk ?: legacy.value.lastStatusOk,
                         lastStatusDate = prev.lastStatusDate ?: legacy.value.lastStatusDate,
-                        lastUncertainDate = listOfNotNull(prev.lastUncertainDate, legacy.value.lastUncertainDate).maxOrNull()
+                        lastUncertainDate = listOfNotNull(prev.lastUncertainDate, legacy.value.lastUncertainDate).maxOrNull(),
+                        handle = prev.handle ?: legacy.value.handle
                     )
+                }
+            } else if (prev == null && cleanHandle != null) {
+                // Nickname-change migration: match unambiguous @handle when fallback chat_ slug changed
+                val handleMatches = existingByHandle[cleanHandle].orEmpty().filter { it.key != conv.id }
+                if (handleMatches.size == 1) {
+                    val oldEntry = handleMatches.first()
+                    if (oldEntry.key.startsWith("chat_") || oldEntry.key.startsWith("contact_")) {
+                        merged.remove(oldEntry.key)
+                        prev = oldEntry.value
+                    }
                 }
             }
 
@@ -193,14 +210,16 @@ class ConfigStore(private val configFile: File) {
                 prev.copy(
                     id = conv.id,
                     name = cleanName,
-                    lastMessagePreview = cleanPreview ?: prev.lastMessagePreview
+                    lastMessagePreview = cleanPreview ?: prev.lastMessagePreview,
+                    handle = cleanHandle ?: prev.handle
                 )
             } else {
                 FriendTarget(
                     id = conv.id,
                     name = cleanName,
                     enabled = false,
-                    lastMessagePreview = cleanPreview
+                    lastMessagePreview = cleanPreview,
+                    handle = cleanHandle
                 )
             }
         }
@@ -259,6 +278,33 @@ class ConfigStore(private val configFile: File) {
         commitUnlocked(current.copy(friends = updatedFriends))
     }
 
+    fun clearSendUncertain(userId: String) = synchronized(lock) {
+        val current = _configFlow.value
+        val existing = current.friends[userId] ?: return
+        if (existing.lastUncertainDate == null) return
+        val updatedFriends = LinkedHashMap(current.friends)
+        updatedFriends[userId] = existing.copy(lastUncertainDate = null)
+        commitUnlocked(current.copy(friends = updatedFriends))
+    }
+
+    fun updateFriendIdentity(
+        userId: String,
+        handle: String? = null,
+        latestName: String? = null
+    ) = synchronized(lock) {
+        val current = _configFlow.value
+        val existing = current.friends[userId] ?: return
+        val cleanHandle = normalizeHandle(handle) ?: existing.handle
+        val cleanName = latestName?.trim()?.takeIf { it.isNotEmpty() && !isDisallowedName(it) } ?: existing.name
+        if (cleanHandle == existing.handle && cleanName == existing.name) return
+        val updatedFriends = LinkedHashMap(current.friends)
+        updatedFriends[userId] = existing.copy(
+            name = cleanName,
+            handle = cleanHandle
+        )
+        commitUnlocked(current.copy(friends = updatedFriends))
+    }
+
     fun recordDispatchOutcome(
         userId: String,
         ok: Boolean,
@@ -287,6 +333,14 @@ class ConfigStore(private val configFile: File) {
                 lastStatusDate = today,
                 lastUncertainDate = null
             )
+        } else if (uncertain) {
+            val label = if (isTest) "? Test unconfirmed · $hhmm" else "? Unconfirmed · $hhmm"
+            existing.copy(
+                lastStatus = label,
+                lastStatusOk = null,
+                lastStatusDate = today,
+                lastUncertainDate = today
+            )
         } else {
             val reasonPart = failureReason.trim().takeIf { it.isNotEmpty() }?.let { " ($it)" } ?: ""
             val label = if (isTest) "✗ Test failed · $hhmm$reasonPart" else "✗ Failed · $hhmm$reasonPart"
@@ -294,7 +348,7 @@ class ConfigStore(private val configFile: File) {
                 lastStatus = label,
                 lastStatusOk = false,
                 lastStatusDate = today,
-                lastUncertainDate = if (uncertain) today else existing.lastUncertainDate
+                lastUncertainDate = existing.lastUncertainDate
             )
         }
         commitUnlocked(current.copy(friends = updatedFriends))
@@ -400,7 +454,8 @@ class ConfigStore(private val configFile: File) {
                     null
                 },
                 lastStatusDate = item.optNullableString("last_status_date"),
-                lastUncertainDate = item.optNullableString("last_uncertain_date")
+                lastUncertainDate = item.optNullableString("last_uncertain_date"),
+                handle = normalizeHandle(item.optNullableString("handle"))
             )
         }
 
@@ -450,6 +505,7 @@ class ConfigStore(private val configFile: File) {
                     put("last_status_ok", friend.lastStatusOk ?: JSONObject.NULL)
                     put("last_status_date", friend.lastStatusDate ?: JSONObject.NULL)
                     put("last_uncertain_date", friend.lastUncertainDate ?: JSONObject.NULL)
+                    put("handle", normalizeHandle(friend.handle) ?: JSONObject.NULL)
                 }
             )
         }
@@ -467,6 +523,12 @@ class ConfigStore(private val configFile: File) {
 
     companion object {
         private val TIME_REGEX = Regex("^([01]\\d|2[0-3]):[0-5]\\d$")
+        private val HANDLE_REGEX = Regex("^[a-z0-9._-]{2,32}$")
+
+        fun normalizeHandle(raw: String?): String? {
+            val cleaned = raw?.trim()?.removePrefix("@")?.lowercase()?.takeIf { it.isNotEmpty() } ?: return null
+            return cleaned.takeIf { HANDLE_REGEX.matches(it) }
+        }
 
         val DISALLOWED_PHRASES = listOf(
             "started following you",

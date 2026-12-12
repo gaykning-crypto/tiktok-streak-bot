@@ -15,6 +15,7 @@ object MonoColors {
     val ButtonWhite = Color(0xFFEDEDED)
     val StatusGreen = Color(0xFF16A34A)
     val StatusGreenPulse = Color(0xFF86EFAC)
+    val StatusAmber = Color(0xFFF59E0B)
     val StatusRed = Color(0xFFDC2626)
     val StatusRedPulse = Color(0xFFFCA5A5)
     val WarningBg = Color(0xFF2A1F12)

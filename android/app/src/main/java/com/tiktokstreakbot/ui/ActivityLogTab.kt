@@ -55,12 +55,19 @@ fun ActivityLogTab(
 
     val enabled = config.friends.values.filter { it.enabled }
     val sent = enabled.count { (it.lastSent ?: "").startsWith(todayDate) }
-    val pending = enabled.size - sent
+    val unconfirmed = enabled.count {
+        !(it.lastSent ?: "").startsWith(todayDate) && it.lastUncertainDate == todayDate
+    }
+    val pending = (enabled.size - sent - unconfirmed).coerceAtLeast(0)
 
-    val summaryText = if (enabled.isEmpty()) {
-        "NO FRIENDS SELECTED"
-    } else {
-        "TODAY: $sent / ${enabled.size} SENT ($pending PENDING)"
+    val summaryText = when {
+        enabled.isEmpty() -> "NO FRIENDS SELECTED"
+        unconfirmed > 0 && pending > 0 ->
+            "TODAY: $sent / ${enabled.size} SENT ($unconfirmed UNCONFIRMED · $pending PENDING)"
+        unconfirmed > 0 ->
+            "TODAY: $sent / ${enabled.size} SENT ($unconfirmed UNCONFIRMED)"
+        else ->
+            "TODAY: $sent / ${enabled.size} SENT ($pending PENDING)"
     }
 
     Column(

@@ -9,6 +9,7 @@ import android.view.Gravity
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.CookieManager
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebStorage
@@ -147,6 +148,13 @@ class LoginWebViewActivity : ComponentActivity() {
         }
     }
 
+    private fun createCrashSafeIdleClient(): WebViewClient = object : WebViewClient() {
+        override fun onRenderProcessGone(
+            view: WebView?,
+            detail: RenderProcessGoneDetail?
+        ): Boolean = true
+    }
+
     private fun createSafeLoginWebViewClient(): WebViewClient = object : WebViewClient() {
         override fun shouldOverrideUrlLoading(
             view: WebView?,
@@ -155,6 +163,19 @@ class LoginWebViewActivity : ComponentActivity() {
             val scheme = request?.url?.scheme?.lowercase() ?: return false
             // Allow standard http(s)/about navigations; block custom schemes (tiktok://, intent://, etc.)
             return scheme != "http" && scheme != "https" && scheme != "about"
+        }
+
+        override fun onRenderProcessGone(
+            view: WebView?,
+            detail: RenderProcessGoneDetail?
+        ): Boolean {
+            val app = application as? TikTokStreakApp
+            app?.logStore?.append("✗ Login browser renderer stopped — tap LOGIN to retry.")
+            if (!isFinishing && !isDestroyed) {
+                setResult(RESULT_CANCELED)
+                finish()
+            }
+            return true
         }
     }
 
@@ -231,7 +252,7 @@ class LoginWebViewActivity : ComponentActivity() {
                         if (popupDialog === dialogRef) {
                             popupDialog = null
                         }
-                        runCatching { popup.webViewClient = WebViewClient() }
+                        runCatching { popup.webViewClient = createCrashSafeIdleClient() }
                         runCatching { popup.webChromeClient = null }
                         runCatching { popup.stopLoading() }
                         runCatching { popup.loadUrl("about:blank") }
@@ -291,7 +312,7 @@ class LoginWebViewActivity : ComponentActivity() {
         popupDialog = null
         webView?.let { wv ->
             runCatching { CookieManager.getInstance().flush() }
-            runCatching { wv.webViewClient = WebViewClient() }
+            runCatching { wv.webViewClient = createCrashSafeIdleClient() }
             runCatching { wv.webChromeClient = null }
             runCatching { wv.stopLoading() }
             runCatching { (wv.parent as? ViewGroup)?.removeView(wv) }

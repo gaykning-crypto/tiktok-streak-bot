@@ -176,7 +176,7 @@ class DispatchForegroundService : Service() {
         const val EXTRA_USER_NAME = "extra_user_name"
         const val EXTRA_TEST_MESSAGE = "extra_test_message"
 
-        private const val MAX_WAKELOCK_MS = 4 * 60 * 1000L
+        private const val MAX_WAKELOCK_MS = 6 * 60 * 1000L
 
         private fun startServiceSafely(context: Context, intent: Intent) {
             runCatching {

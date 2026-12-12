@@ -355,6 +355,23 @@ object TikTokDomScripts {
             }
             return { el: null, text: '' };
         }
+        function extractHandleFromEl(root) {
+            if (!root) return '';
+            if (root.querySelectorAll) {
+                var links = root.querySelectorAll("a[href*='/@']");
+                for (var i = 0; i < links.length; i++) {
+                    var href = links[i].getAttribute('href') || '';
+                    var m = href.match(/\/@([A-Za-z0-9._-]{2,32})/);
+                    if (m && m[1]) return m[1].toLowerCase();
+                }
+            }
+            if (root.getAttribute) {
+                var selfHref = root.getAttribute('href') || '';
+                var sm = selfHref.match(/\/@([A-Za-z0-9._-]{2,32})/);
+                if (sm && sm[1]) return sm[1].toLowerCase();
+            }
+            return '';
+        }
         function extractRowFields(item) {
             var nickMatch = firstSelectorMatch(item, NICK_SELECTORS, null);
             var name = nickMatch.text;
@@ -387,7 +404,8 @@ object TikTokDomScripts {
                 var nestedIdEl = item.querySelector('[data-conv-id]');
                 if (nestedIdEl) convId = nestedIdEl.getAttribute('data-conv-id') || '';
             }
-            return { id: convId, name: name, preview: preview, rawText: rawText };
+            var handle = extractHandleFromEl(item);
+            return { id: convId, name: name, preview: preview, rawText: rawText, handle: handle };
         }
     """
 
@@ -460,10 +478,12 @@ object TikTokDomScripts {
     fun scriptSelectConversation(
         userId: String,
         name: String,
-        allowTruncatedPrefix: Boolean = false
+        allowTruncatedPrefix: Boolean = false,
+        handle: String = ""
     ): String {
         val quotedId = JSONObject.quote(userId)
         val quotedName = JSONObject.quote(name)
+        val quotedHandle = JSONObject.quote(handle.trim().removePrefix("@").lowercase())
         val allowTruncJs = if (allowTruncatedPrefix) "true" else "false"
         return """
             (function() {
@@ -475,6 +495,7 @@ object TikTokDomScripts {
                 var uid = $quotedId;
                 var targetName = ($quotedName || '').trim();
                 var targetLower = normName(targetName);
+                var targetHandle = ($quotedHandle || '').trim();
                 var allowTruncated = $allowTruncJs;
 
                 function extractTruncPrefix(s) {
@@ -530,25 +551,37 @@ object TikTokDomScripts {
                     }
                 }
 
-                if (targetLower) {
+                if (targetLower || targetHandle) {
                     var items = collectConversationItems();
                     var extracted = [];
                     for (var e = 0; e < items.length; e++) {
                         extracted.push({ el: items[e], fields: extractRowFields(items[e]) });
                     }
-                    for (var i = 0; i < extracted.length; i++) {
-                        var txt = (extracted[i].fields.name || '').trim();
-                        if (txt && txt === targetName && clickIfVisible(extracted[i].el)) {
-                            return JSON.stringify({ found: true });
+                    if (targetName) {
+                        for (var i = 0; i < extracted.length; i++) {
+                            var txt = (extracted[i].fields.name || '').trim();
+                            if (txt && txt === targetName && clickIfVisible(extracted[i].el)) {
+                                return JSON.stringify({ found: true });
+                            }
                         }
                     }
-                    for (var ci = 0; ci < extracted.length; ci++) {
-                        var txtCi = normName(extracted[ci].fields.name);
-                        if (txtCi && txtCi === targetLower && clickIfVisible(extracted[ci].el)) {
-                            return JSON.stringify({ found: true });
+                    if (targetLower) {
+                        for (var ci = 0; ci < extracted.length; ci++) {
+                            var txtCi = normName(extracted[ci].fields.name);
+                            if (txtCi && txtCi === targetLower && clickIfVisible(extracted[ci].el)) {
+                                return JSON.stringify({ found: true });
+                            }
                         }
                     }
-                    if (allowTruncated) {
+                    if (targetHandle) {
+                        for (var hi = 0; hi < extracted.length; hi++) {
+                            var rowHandle = (extracted[hi].fields.handle || '').trim().toLowerCase();
+                            if (rowHandle && rowHandle === targetHandle && clickIfVisible(extracted[hi].el)) {
+                                return JSON.stringify({ found: true });
+                            }
+                        }
+                    }
+                    if (allowTruncated && targetLower) {
                         for (var tr = 0; tr < extracted.length; tr++) {
                             var txtTr = normName(extracted[tr].fields.name);
                             if (txtTr && matchesTruncatedPrefix(txtTr, targetLower) && clickIfVisible(extracted[tr].el)) {
@@ -562,6 +595,49 @@ object TikTokDomScripts {
         """.trimIndent()
     }
 
+    /**
+     * Read-only inspection of a target conversation's inbox row (order index & latest preview)
+     * without clicking or mutating selection. Used for pre-send snapshots and Pass 2 verification.
+     */
+    fun scriptInspectConversationRow(
+        userId: String,
+        name: String,
+        handle: String = ""
+    ): String {
+        val quotedId = JSONObject.quote(userId)
+        val quotedName = JSONObject.quote(name)
+        val quotedHandle = JSONObject.quote(handle.trim().removePrefix("@").lowercase())
+        return """
+            (function() {
+                $JS_CONVERSATION_HELPERS_FN
+                function normName(s) {
+                    return (s || '').replace(/[\u200B\uFEFF]/g, '').replace(/\u00A0/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
+                }
+                var uid = $quotedId;
+                var targetName = ($quotedName || '').trim();
+                var targetLower = normName(targetName);
+                var targetHandle = ($quotedHandle || '').trim();
+                var items = collectConversationItems();
+                for (var i = 0; i < items.length; i++) {
+                    var f = extractRowFields(items[i]);
+                    var idMatch = uid && f.id && f.id === uid;
+                    var nameMatch = targetLower && normName(f.name) === targetLower;
+                    var handleMatch = targetHandle && f.handle && f.handle.toLowerCase() === targetHandle;
+                    if (idMatch || nameMatch || handleMatch) {
+                        return JSON.stringify({
+                            found: true,
+                            index: i,
+                            name: f.name || '',
+                            preview: f.preview || '',
+                            handle: f.handle || ''
+                        });
+                    }
+                }
+                return JSON.stringify({ found: false, index: -1, name: '', preview: '', handle: '' });
+            })();
+        """.trimIndent()
+    }
+
     val SCRIPT_GET_ACTIVE_CHAT_HEADER = """
         (function() {
             $JS_FIND_EDITOR_FN
@@ -569,6 +645,39 @@ object TikTokDomScripts {
             var leftList = findConversationScrollList();
             var leftRect = (leftList && leftList.getBoundingClientRect) ? leftList.getBoundingClientRect() : null;
             var hasLeftSidebar = !!(leftRect && leftRect.width > 80 && leftRect.right < 700);
+
+            function extractHeaderHandle(boxEl, fallbackLines) {
+                if (boxEl) {
+                    if (boxEl.querySelectorAll) {
+                        var links = boxEl.querySelectorAll("a[href*='/@']");
+                        for (var li = 0; li < links.length; li++) {
+                            var href = links[li].getAttribute('href') || '';
+                            var hm = href.match(/\/@([A-Za-z0-9._-]{2,32})/);
+                            if (hm && hm[1]) return hm[1].toLowerCase();
+                        }
+                    }
+                    if (boxEl.getAttribute) {
+                        var sh = boxEl.getAttribute('href') || '';
+                        var sm = sh.match(/\/@([A-Za-z0-9._-]{2,32})/);
+                        if (sm && sm[1]) return sm[1].toLowerCase();
+                    }
+                    var boxTxt = (boxEl.innerText || boxEl.textContent || '').trim();
+                    if (boxTxt) {
+                        var bLines = boxTxt.split(/\r?\n/).map(function(v) { return v.trim(); });
+                        for (var bi = 0; bi < bLines.length; bi++) {
+                            var bm = bLines[bi].match(/^@([A-Za-z0-9._-]{2,32})$/);
+                            if (bm && bm[1]) return bm[1].toLowerCase();
+                        }
+                    }
+                }
+                if (fallbackLines) {
+                    for (var fi = 1; fi < fallbackLines.length; fi++) {
+                        var fm = fallbackLines[fi].match(/^@([A-Za-z0-9._-]{2,32})$/);
+                        if (fm && fm[1]) return fm[1].toLowerCase();
+                    }
+                }
+                return '';
+            }
 
             function extractHeaderCandidate(el) {
                 if (!el) return null;
@@ -583,7 +692,10 @@ object TikTokDomScripts {
                 var lines = raw.split(/\r?\n/).map(function(v) { return v.trim(); }).filter(function(v) { return v.length > 0; });
                 var name = lines.length > 0 ? lines[0] : raw;
                 if (!name || name.toLowerCase() === 'messages') return null;
-                return { found: true, name: name, rawText: raw.slice(0, 120) };
+                var headerBox = (el.closest && el.closest("[data-e2e='chat-room-header'], [data-e2e='dm-chat-header'], [class*='DivChatHeader'], [class*='ChatHeader']")) || el;
+                if (leftList && headerBox && headerBox.contains(leftList)) headerBox = el;
+                var handle = extractHeaderHandle(headerBox, lines);
+                return { found: true, name: name, rawText: raw.slice(0, 120), handle: handle };
             }
 
             var headerSels = [
@@ -892,20 +1004,117 @@ object TikTokDomScripts {
     """.trimIndent()
 
     /**
+     * Installs a lightweight, read-only observer around window.fetch and XMLHttpRequest so the
+     * engine can wait for in-flight POST requests to finish before destroying the offscreen WebView.
+     */
+    val SCRIPT_INSTALL_NETWORK_OBSERVER = """
+        (function() {
+            if (window.__tsbNetInstalled) return JSON.stringify({ installed: true });
+            window.__tsbNetInstalled = true;
+            window.__tsbNet = { inFlight: 0, completedPosts: 0, lastOkAt: 0, lastStatus: 0 };
+            function isTrackablePost(method, url) {
+                var m = String(method || 'GET').toUpperCase();
+                if (m !== 'POST') return false;
+                var u = String(url || '').toLowerCase();
+                if ((u.indexOf('mon.') !== -1 || u.indexOf('mcs.') !== -1 || u.indexOf('analytics') !== -1 || u.indexOf('/log/') !== -1) &&
+                    u.indexOf('message') === -1 && u.indexOf('/im/') === -1) {
+                    return false;
+                }
+                return true;
+            }
+            if (window.fetch) {
+                var origFetch = window.fetch;
+                window.fetch = function(input, init) {
+                    var url = (typeof input === 'string') ? input : (input && input.url ? input.url : '');
+                    var method = (init && init.method) ? init.method : (input && input.method ? input.method : 'GET');
+                    var track = isTrackablePost(method, url);
+                    if (track) window.__tsbNet.inFlight++;
+                    var p = origFetch.apply(this, arguments);
+                    if (track && p && p.then) {
+                        p.then(function(resp) {
+                            window.__tsbNet.inFlight = Math.max(0, window.__tsbNet.inFlight - 1);
+                            var st = resp ? (resp.status || 0) : 0;
+                            window.__tsbNet.lastStatus = st;
+                            if (resp && resp.ok) {
+                                window.__tsbNet.completedPosts++;
+                                window.__tsbNet.lastOkAt = Date.now();
+                            }
+                        }, function() {
+                            window.__tsbNet.inFlight = Math.max(0, window.__tsbNet.inFlight - 1);
+                        });
+                    }
+                    return p;
+                };
+            }
+            if (window.XMLHttpRequest && window.XMLHttpRequest.prototype) {
+                var origOpen = XMLHttpRequest.prototype.open;
+                var origSend = XMLHttpRequest.prototype.send;
+                XMLHttpRequest.prototype.open = function(method, url) {
+                    this.__tsbTrack = isTrackablePost(method, url);
+                    return origOpen.apply(this, arguments);
+                };
+                XMLHttpRequest.prototype.send = function() {
+                    if (this.__tsbTrack) {
+                        window.__tsbNet.inFlight++;
+                        var self = this;
+                        var done = false;
+                        var finish = function() {
+                            if (done) return;
+                            done = true;
+                            window.__tsbNet.inFlight = Math.max(0, window.__tsbNet.inFlight - 1);
+                            var st = 0;
+                            try { st = self.status || 0; } catch (e) {}
+                            window.__tsbNet.lastStatus = st;
+                            if (st >= 200 && st < 300) {
+                                window.__tsbNet.completedPosts++;
+                                window.__tsbNet.lastOkAt = Date.now();
+                            }
+                        };
+                        this.addEventListener('loadend', finish);
+                        this.addEventListener('error', finish);
+                        this.addEventListener('abort', finish);
+                        this.addEventListener('timeout', finish);
+                    }
+                    return origSend.apply(this, arguments);
+                };
+            }
+            return JSON.stringify({ installed: true });
+        })();
+    """.trimIndent()
+
+    val SCRIPT_GET_NETWORK_FLIGHT_STATE = """
+        (function() {
+            var n = window.__tsbNet;
+            if (!n) return JSON.stringify({ installed: false, inFlight: 0, completedPosts: 0, lastStatus: 0 });
+            return JSON.stringify({
+                installed: true,
+                inFlight: n.inFlight || 0,
+                completedPosts: n.completedPosts || 0,
+                lastStatus: n.lastStatus || 0
+            });
+        })();
+    """.trimIndent()
+
+    /**
      * Counts rendered message bubbles matching `expectedMessage` inside the isolated right-hand
      * chat pane (strictly excluding composer, left conversation list, header, nav, and buttons).
-     * Reconstructs text including `<img alt>`, normalizes whitespace/`\u00A0`, supports multi-node
-     * bubbles by counting only deepest matching elements, and returns `count: -1` if the chat pane
-     * cannot be isolated from `leftList`.
+     * When `markExisting` is true, tags pre-existing matching bubbles with `data-tsb-pre="1"` so
+     * newly mounted bubbles can be detected deterministically (`untaggedCount > 0`) even in
+     * virtualized 700+ streak chats where top bubbles unmount as bottom bubbles mount.
      */
-    fun scriptCountChatMessageMatches(expectedMessage: String): String {
+    fun scriptCountChatMessageMatches(
+        expectedMessage: String,
+        markExisting: Boolean = false
+    ): String {
         val quotedExpected = JSONObject.quote(expectedMessage.trim())
+        val markPreJs = if (markExisting) "true" else "false"
         return """
             (function() {
                 $JS_FIND_EDITOR_FN
                 $JS_FIND_SCROLL_CONTAINER_FN
                 var expected = normalizeText($quotedExpected);
-                if (!expected) return JSON.stringify({ count: 0, totalNodes: 0 });
+                var markPre = $markPreJs;
+                if (!expected) return JSON.stringify({ count: 0, totalNodes: 0, untaggedCount: 0 });
                 var box = findEditorBox();
                 var composerRoot = box ? (box.closest ? (box.closest("[data-e2e='dm-new-input-editor'], [data-e2e='chat-input']") || box) : box) : null;
                 var composerRect = (composerRoot && composerRoot.getBoundingClientRect) ? composerRoot.getBoundingClientRect() : null;
@@ -981,7 +1190,7 @@ object TikTokDomScripts {
                 }
 
                 if (!scope || (!geometryFilter && leftList && scope.contains(leftList))) {
-                    return JSON.stringify({ count: -1, totalNodes: -1 });
+                    return JSON.stringify({ count: -1, totalNodes: -1, untaggedCount: 0 });
                 }
 
                 var nodes = scope.querySelectorAll("p, span, div");
@@ -1006,6 +1215,7 @@ object TikTokDomScripts {
                 }
 
                 var count = 0;
+                var untaggedCount = 0;
                 for (var a = 0; a < matches.length; a++) {
                     var hasMatchingDescendant = false;
                     for (var b = 0; b < matches.length; b++) {
@@ -1015,10 +1225,21 @@ object TikTokDomScripts {
                         }
                     }
                     if (!hasMatchingDescendant) {
+                        var leaf = matches[a];
+                        if (leaf.closest && leaf.closest("[data-e2e*='fail'], [class*='FailIcon'], [class*='SendFail'], [aria-label*='Resend'], [aria-label*='Failed']")) {
+                            continue;
+                        }
                         count++;
+                        var wasPre = leaf.getAttribute && leaf.getAttribute('data-tsb-pre') === '1';
+                        if (!wasPre) {
+                            untaggedCount++;
+                        }
+                        if (markPre && leaf.setAttribute) {
+                            leaf.setAttribute('data-tsb-pre', '1');
+                        }
                     }
                 }
-                return JSON.stringify({ count: count, totalNodes: totalNodes });
+                return JSON.stringify({ count: count, totalNodes: totalNodes, untaggedCount: untaggedCount });
             })();
         """.trimIndent()
     }

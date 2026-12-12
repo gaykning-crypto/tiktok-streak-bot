@@ -57,12 +57,14 @@ fun FriendsTab(
             .thenBy { it.name.lowercase() }
     )
     val cleanQuery = searchQuery.trim().lowercase()
+    val handleQuery = cleanQuery.removePrefix("@")
     val friendList = if (cleanQuery.isEmpty()) {
         allFriends
     } else {
         allFriends.filter {
             it.name.lowercase().contains(cleanQuery) ||
-                (it.lastMessagePreview ?: "").lowercase().contains(cleanQuery)
+                (it.lastMessagePreview ?: "").lowercase().contains(cleanQuery) ||
+                (handleQuery.isNotEmpty() && (it.handle ?: "").lowercase().contains(handleQuery))
         }
     }
     val selectedCount = allFriends.count { it.enabled }
@@ -222,16 +224,29 @@ fun FriendsTab(
                 items(friendList, key = { it.id }) { friend ->
                     val hasTodayStatus = friend.lastStatusDate == todayDate && !friend.lastStatus.isNullOrBlank()
                     val sentToday = (friend.lastSent ?: "").startsWith(todayDate)
+                    val uncertainToday = !sentToday && friend.lastUncertainDate == todayDate
                     val (subtitleText, subtitleColor) = when {
+                        sentToday -> {
+                            if (hasTodayStatus && friend.lastStatusOk == true) {
+                                friend.lastStatus!! to MonoColors.StatusGreen
+                            } else {
+                                val hhmm = friend.lastSent?.substringAfter("T", "")?.take(5).orEmpty()
+                                val suffix = if (hhmm.isNotEmpty()) " · $hhmm" else ""
+                                "✓ Sent today$suffix" to MonoColors.StatusGreen
+                            }
+                        }
+                        uncertainToday -> {
+                            val label = if (hasTodayStatus && friend.lastStatus!!.startsWith("?")) {
+                                friend.lastStatus
+                            } else {
+                                "? Unconfirmed today (retry skipped)"
+                            }
+                            label to MonoColors.StatusAmber
+                        }
                         hasTodayStatus -> friend.lastStatus!! to when (friend.lastStatusOk) {
                             true -> MonoColors.StatusGreen
                             false -> MonoColors.StatusRed
-                            null -> MonoColors.TextMuted
-                        }
-                        sentToday -> {
-                            val hhmm = friend.lastSent?.substringAfter("T", "")?.take(5).orEmpty()
-                            val suffix = if (hhmm.isNotEmpty()) " · $hhmm" else ""
-                            "✓ Sent today$suffix" to MonoColors.StatusGreen
+                            null -> MonoColors.StatusAmber
                         }
                         !friend.lastMessagePreview.isNullOrBlank() -> {
                             "Latest: ${friend.lastMessagePreview}" to MonoColors.TextMuted
