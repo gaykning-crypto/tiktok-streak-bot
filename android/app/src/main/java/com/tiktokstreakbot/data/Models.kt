@@ -72,6 +72,7 @@ data class DispatchResult(
     val sentCount: Int = 0,
     val failedCount: Int = 0,
     val skippedCount: Int = 0,
+    val uncertainSendCount: Int = 0,
     val sessionExpired: Boolean = false,
     val networkError: Boolean = false
 )

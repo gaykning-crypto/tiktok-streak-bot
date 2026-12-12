@@ -162,6 +162,7 @@ class TikTokWebViewEngine(
                 val batchSequentialMsg = if (isSequential) configStore.getNextMessage() else null
                 var sent = 0
                 var failed = 0
+                var uncertain = 0
                 val skipped = enabled.size - pending.size
                 val seenNames = HashSet<String>()
 
@@ -174,19 +175,23 @@ class TikTokWebViewEngine(
                     val msg = batchSequentialMsg ?: configStore.getNextMessage()
                     onLog("${logPrefix}Sending '$msg' to ${target.name}...")
 
-                    val ok = sendMessageInOpenPage(
-                        webView = webView,
-                        userId = target.id,
-                        name = target.name,
-                        message = msg,
-                        logPrefix = logPrefix,
-                        isTest = isTest,
-                        onLog = onLog
-                    )
-                    if (ok) {
-                        sent++
-                    } else {
-                        failed++
+                    when (
+                        sendMessageInOpenPage(
+                            webView = webView,
+                            userId = target.id,
+                            name = target.name,
+                            message = msg,
+                            logPrefix = logPrefix,
+                            isTest = isTest,
+                            onLog = onLog
+                        )
+                    ) {
+                        SendOutcome.SENT -> sent++
+                        SendOutcome.FAILED_SAFE_TO_RETRY -> failed++
+                        SendOutcome.UNCERTAIN_AFTER_TRIGGER -> {
+                            failed++
+                            uncertain++
+                        }
                     }
                 }
 
@@ -194,6 +199,7 @@ class TikTokWebViewEngine(
                     sentCount = sent,
                     failedCount = failed,
                     skippedCount = skipped,
+                    uncertainSendCount = uncertain,
                     sessionExpired = false,
                     networkError = false
                 )
@@ -245,7 +251,7 @@ class TikTokWebViewEngine(
                 logPrefix = "[TEST] ",
                 isTest = true,
                 onLog = onLog
-            )
+            ) == SendOutcome.SENT
         }
     } catch (_: TimeoutCancellationException) {
         configStore.recordDispatchOutcome(
@@ -258,6 +264,12 @@ class TikTokWebViewEngine(
         false
     }
 
+    private enum class SendOutcome {
+        SENT,
+        FAILED_SAFE_TO_RETRY,
+        UNCERTAIN_AFTER_TRIGGER
+    }
+
     private suspend fun sendMessageInOpenPage(
         webView: WebView,
         userId: String,
@@ -266,7 +278,7 @@ class TikTokWebViewEngine(
         logPrefix: String,
         isTest: Boolean,
         onLog: (String) -> Unit
-    ): Boolean {
+    ): SendOutcome {
         val selected = findAndClickConversation(webView, userId, name)
         if (!selected) {
             configStore.recordDispatchOutcome(
@@ -276,7 +288,7 @@ class TikTokWebViewEngine(
                 failureReason = "chat not found"
             )
             onLog("${logPrefix}✗ Could not find conversation for $name")
-            return false
+            return SendOutcome.FAILED_SAFE_TO_RETRY
         }
 
         val activeCheck = waitForConversationActive(webView, name)
@@ -288,7 +300,7 @@ class TikTokWebViewEngine(
                 failureReason = "wrong chat open"
             )
             onLog("${logPrefix}✗ Refused to send to $name — active chat stayed on '${activeCheck.detail}'")
-            return false
+            return SendOutcome.FAILED_SAFE_TO_RETRY
         }
 
         val editorReady = waitForInputEditor(webView)
@@ -300,75 +312,104 @@ class TikTokWebViewEngine(
                 failureReason = "input not loaded"
             )
             onLog("${logPrefix}✗ Chat input box did not load for $name")
-            return false
+            return SendOutcome.FAILED_SAFE_TO_RETRY
         }
 
-        // Step 1: Insert text using React/Draft.js/Lexical-compatible paste/execCommand/beforeinput
-        var insertRes = DomScriptParser.parseTypeAndSendResult(
-            evalJs(webView, TikTokDomScripts.scriptInsertMessage(message))
+        // Step 1a: Paste and wait 250ms so React 18 / Draft.js / Lexical commits before checking
+        var insertDetail = "none"
+        var hasText = false
+        val pasteRes = DomScriptParser.parseTypeAndSendResult(
+            evalJs(webView, TikTokDomScripts.scriptInsertViaPaste(message))
         )
+        delay(250)
+        val afterPaste = DomScriptParser.parseInputClearedDetail(
+            evalJs(webView, TikTokDomScripts.scriptVerifyInputCleared(message))
+        )
+        if (!afterPaste.cleared) {
+            hasText = true
+            insertDetail = pasteRes.detail
+        }
 
-        // Native Android InputConnection fallback if JS insertion could not populate editor
-        if (!insertRes.ok) {
+        // Step 1b: ONLY if paste did not populate composer, try execCommand / beforeinput
+        if (!hasText) {
+            val execRes = DomScriptParser.parseTypeAndSendResult(
+                evalJs(webView, TikTokDomScripts.scriptInsertViaExecCommand(message))
+            )
+            delay(250)
+            val afterExec = DomScriptParser.parseInputClearedDetail(
+                evalJs(webView, TikTokDomScripts.scriptVerifyInputCleared(message))
+            )
+            if (execRes.ok || !afterExec.cleared) {
+                hasText = true
+                insertDetail = execRes.detail
+            }
+        }
+
+        // Step 1c: Native Android InputConnection fallback if JS insertion could not populate editor
+        if (!hasText) {
             commitTextViaInputConnection(webView, message)
             delay(250)
             val afterNative = DomScriptParser.parseInputClearedDetail(
                 evalJs(webView, TikTokDomScripts.scriptVerifyInputCleared(message))
             )
             if (!afterNative.cleared) {
-                insertRes = DomScriptParser.ActionBoolResult(true, "native-ic")
+                hasText = true
+                insertDetail = "native-ic"
             }
         }
 
-        if (!insertRes.ok) {
+        if (!hasText) {
             configStore.recordDispatchOutcome(
                 userId = userId,
                 ok = false,
                 isTest = isTest,
                 failureReason = "type failed"
             )
-            onLog("${logPrefix}✗ Could not type message for $name (${insertRes.detail})")
-            return false
+            onLog("${logPrefix}✗ Could not type message for $name ($insertDetail)")
+            return SendOutcome.FAILED_SAFE_TO_RETRY
         }
 
-        // Let React 18 / Draft.js commit EditorState and mount/enable TikTok's Send button
-        delay(450)
+        // Let React 18 / Draft.js finish enabling Send button and snapshot chat bubble count before send
+        delay(350)
+        val beforeMsgCount = DomScriptParser.parseMessageCount(
+            evalJs(webView, TikTokDomScripts.scriptCountChatMessageMatches(message))
+        )
 
-        // Step 2: Fire strictly ONE send trigger (click Send button OR single Enter fallback)
+        // Step 2: Fire strictly ONE send trigger (explicit Send button OR single Enter fallback)
         val sendRes = DomScriptParser.parseTypeAndSendResult(
             evalJs(webView, TikTokDomScripts.SCRIPT_TRIGGER_SEND)
         )
 
-        // Step 3: Wait patiently (up to 2.5s) for TikTok/React to clear composer before ANY fallback
-        var verify = waitForInputCleared(webView, message, timeoutMs = 2_500L)
+        // Step 3: Verify delivery via EITHER composer clearing OR a new matching message bubble appearing
+        var delivery = waitForDeliveryConfirmed(webView, message, beforeMsgCount, timeoutMs = 2_500L)
         var usedNativeEnter = false
-        if (!verify.cleared) {
+        if (!delivery.confirmed) {
             // Single native trusted KEYCODE_ENTER fallback (never re-clicks Send button)
             usedNativeEnter = true
             dispatchNativeEnterKey(webView)
-            verify = waitForInputCleared(webView, message, timeoutMs = 2_000L)
+            delivery = waitForDeliveryConfirmed(webView, message, beforeMsgCount, timeoutMs = 2_500L)
         }
 
-        return if (verify.cleared) {
+        return if (delivery.confirmed) {
             configStore.recordDispatchOutcome(
                 userId = userId,
                 ok = true,
                 isTest = isTest,
                 sentMessage = message
             )
-            onLog("${logPrefix}✓ Sent streak to $name")
+            onLog("${logPrefix}✓ Sent streak to $name (${delivery.via})")
             delay(600)
-            true
+            SendOutcome.SENT
         } else {
             configStore.recordDispatchOutcome(
                 userId = userId,
                 ok = false,
                 isTest = isTest,
-                failureReason = "not sent"
+                failureReason = "unconfirmed"
             )
-            val diag = "type=${insertRes.detail}, send=${sendRes.detail}${if (usedNativeEnter) "+nativeEnter" else ""}, rem='${verify.remaining}'"
-            onLog("${logPrefix}✗ Message remained in input box for $name ($diag)")
-            false
+            val diag = "type=$insertDetail, send=${sendRes.detail}${if (usedNativeEnter) "+nativeEnter" else ""}, msgs=$beforeMsgCount->${delivery.afterMsgCount}, rem='${delivery.remaining}'"
+            onLog("${logPrefix}✗ Could not confirm send for $name ($diag)")
+            SendOutcome.UNCERTAIN_AFTER_TRIGGER
         }
     }
 
@@ -415,21 +456,44 @@ class TikTokWebViewEngine(
         return false
     }
 
-    private suspend fun waitForInputCleared(
+    private data class DeliveryCheck(
+        val confirmed: Boolean,
+        val via: String = "",
+        val remaining: String = "",
+        val afterMsgCount: Int = -1
+    )
+
+    private suspend fun waitForDeliveryConfirmed(
         webView: WebView,
         expectedMessage: String,
-        timeoutMs: Long = 2_000L
-    ): DomScriptParser.InputClearedResult {
+        beforeMsgCount: Int,
+        timeoutMs: Long = 2_500L
+    ): DeliveryCheck {
         val deadline = System.currentTimeMillis() + timeoutMs
-        var last = DomScriptParser.InputClearedResult(false, "timeout")
+        var lastRemaining = "timeout"
+        var lastCount = beforeMsgCount
         while (System.currentTimeMillis() < deadline) {
-            last = DomScriptParser.parseInputClearedDetail(
+            val cleared = DomScriptParser.parseInputClearedDetail(
                 evalJs(webView, TikTokDomScripts.scriptVerifyInputCleared(expectedMessage))
             )
-            if (last.cleared) return last
+            lastRemaining = cleared.remaining
+            if (cleared.cleared) {
+                return DeliveryCheck(confirmed = true, via = "cleared", remaining = "", afterMsgCount = lastCount)
+            }
+            if (beforeMsgCount >= 0) {
+                val nowCount = DomScriptParser.parseMessageCount(
+                    evalJs(webView, TikTokDomScripts.scriptCountChatMessageMatches(expectedMessage))
+                )
+                if (nowCount >= 0) {
+                    lastCount = nowCount
+                    if (nowCount > beforeMsgCount) {
+                        return DeliveryCheck(confirmed = true, via = "chat-bubble", remaining = cleared.remaining, afterMsgCount = nowCount)
+                    }
+                }
+            }
             delay(250)
         }
-        return last
+        return DeliveryCheck(confirmed = false, remaining = lastRemaining, afterMsgCount = lastCount)
     }
 
     private suspend fun commitTextViaInputConnection(webView: WebView, text: String) {

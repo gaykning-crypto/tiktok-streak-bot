@@ -451,6 +451,10 @@ def test_monochrome_app_instantiation_and_features(tmp_path, monkeypatch):
         app._refresh_friends.assert_called_once()
         app._refresh_friends = orig_refresh
 
+        # 17. Copy Activity Log button copies log contents safely
+        assert hasattr(app, "copy_log_btn")
+        app._copy_log()
+
     finally:
         app.withdraw()
         app.destroy()

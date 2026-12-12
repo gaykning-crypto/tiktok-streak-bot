@@ -161,5 +161,11 @@ class DomScriptParserTest {
                 "Alice"
             )
         )
+        assertEquals(3, DomScriptParser.parseMessageCount(JSONObject.quote("""{"count":3}""")))
+        assertEquals(-1, DomScriptParser.parseMessageCount("null"))
+        assertTrue(TikTokDomScripts.scriptInsertViaPaste("🔥").contains("ClipboardEvent('paste'"))
+        assertFalse(TikTokDomScripts.scriptInsertViaPaste("🔥").contains("execCommand('insertText'"))
+        assertTrue(TikTokDomScripts.scriptInsertViaExecCommand("🔥").contains("execCommand('insertText'"))
+        assertTrue(TikTokDomScripts.scriptCountChatMessageMatches("🔥").contains("composerRoot"))
     }
 }

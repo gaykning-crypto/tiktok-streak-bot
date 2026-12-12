@@ -473,4 +473,37 @@ class DispatchCoordinatorTest {
         assertEquals(false, friend.lastStatusOk)
         assertTrue(friend.lastStatus?.contains("offline") == true)
     }
+
+    @Test
+    fun uncertainSendDoesNotScheduleAutomaticRetriesToPreventDuplicateSpam() = runTest {
+        val config = ConfigStore(File(tempFolder.root, "config.json")).apply {
+            mergeFetchedConversations(listOf(ConversationSummary("u1", "Sillaphat")))
+            setFriendEnabled("u1", true)
+        }
+        val logs = ActivityLogStore(File(tempFolder.root, "log.json"))
+        val alarms = FakeAlarmScheduler()
+        val notifier = FakeNotifier()
+        val engine = FakeEngine(
+            dispatchOutcome = DispatchResult(
+                sentCount = 0,
+                failedCount = 1,
+                uncertainSendCount = 1,
+                networkError = false
+            )
+        )
+
+        val coordinator = DispatchCoordinator(
+            configStore = config,
+            logStore = logs,
+            engine = engine,
+            alarmScheduler = alarms,
+            connectivity = object : ConnectivityPort { override fun isOnline() = true },
+            notifier = notifier
+        )
+
+        coordinator.runDispatch(force = false, triggerSource = "rollover")
+        assertTrue(alarms.scheduledRetries.isEmpty())
+        assertTrue(alarms.cancelledRetry)
+        assertTrue(logs.entries.value.any { it.message.contains("prevent duplicate") })
+    }
 }

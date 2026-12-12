@@ -210,6 +210,12 @@ object DomScriptParser {
     fun parseInputClearedResult(rawEvalResult: String?): Boolean =
         parseInputClearedDetail(rawEvalResult).cleared
 
+    fun parseMessageCount(rawEvalResult: String?): Int {
+        val text = unquoteJsEvalResult(rawEvalResult)
+        if (text.isBlank()) return -1
+        return runCatching { JSONObject(text).optInt("count", -1) }.getOrDefault(-1)
+    }
+
     private fun JSONObject.safeOptString(key: String): String =
         if (isNull(key)) "" else optString(key, "")
 }

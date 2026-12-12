@@ -97,10 +97,14 @@ class DispatchCoordinator(
                 }
             }
 
-            if ((result.networkError || stillPending) && !force) {
+            val safeToRetry = result.networkError || (stillPending && result.uncertainSendCount == 0)
+            if (safeToRetry && !force) {
                 handleRetry(retryAttempt, force = false)
             } else {
                 alarmScheduler.cancelRetry()
+                if (result.uncertainSendCount > 0 && !force) {
+                    logStore.append("Skipped automatic retry after unconfirmed send to prevent duplicate messages.")
+                }
                 if (result.sentCount > 0 || result.failedCount > 0) {
                     notifier.notifyDispatchComplete(result.sentCount, result.failedCount)
                 }

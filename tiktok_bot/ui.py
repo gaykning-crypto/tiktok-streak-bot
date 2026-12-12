@@ -246,6 +246,12 @@ class MonochromeApp(ctk.CTk):
         )
         clear_btn.pack(side="right")
 
+        self.copy_log_btn = ctk.CTkButton(
+            top, text="COPY", font=FONT_MONO, width=64, height=22, fg_color=PANEL_BG,
+            text_color=TEXT_WHITE, border_width=1, border_color=BORDER_COLOR, command=self._copy_log
+        )
+        self.copy_log_btn.pack(side="right", padx=(0, 6))
+
         self.log_box = ctk.CTkTextbox(
             console_frame, font=FONT_MONO, fg_color=BG_DARK, border_width=0, text_color=TEXT_WHITE
         )
@@ -662,6 +668,21 @@ class MonochromeApp(ctk.CTk):
             if not self.winfo_exists():
                 return
             self.log_box.delete("1.0", "end")
+        except Exception:
+            pass
+
+    def _copy_log(self):
+        try:
+            if not self.winfo_exists():
+                return
+            text = self.log_box.get("1.0", "end").strip()
+            if not text:
+                return
+            self.clipboard_clear()
+            self.clipboard_append(text)
+            if hasattr(self, "copy_log_btn") and self.copy_log_btn.winfo_exists():
+                self.copy_log_btn.configure(text="COPIED!")
+                self.after(1500, lambda: self.copy_log_btn.configure(text="COPY") if self.copy_log_btn.winfo_exists() else None)
         except Exception:
             pass
 

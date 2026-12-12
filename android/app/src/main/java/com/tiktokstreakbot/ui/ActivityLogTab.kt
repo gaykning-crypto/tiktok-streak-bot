@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -13,17 +14,26 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tiktokstreakbot.data.AppConfig
 import com.tiktokstreakbot.data.LogEntry
+import kotlinx.coroutines.delay
 
 @Composable
 fun ActivityLogTab(
@@ -33,6 +43,16 @@ fun ActivityLogTab(
     logs: List<LogEntry>,
     onClearLogs: () -> Unit
 ) {
+    val clipboard = LocalClipboardManager.current
+    var copiedFeedback by remember { mutableStateOf(false) }
+
+    LaunchedEffect(copiedFeedback) {
+        if (copiedFeedback) {
+            delay(2000L)
+            copiedFeedback = false
+        }
+    }
+
     val enabled = config.friends.values.filter { it.enabled }
     val sent = enabled.count { (it.lastSent ?: "").startsWith(todayDate) }
     val pending = enabled.size - sent
@@ -92,33 +112,58 @@ fun ActivityLogTab(
                 fontWeight = FontWeight.Bold,
                 fontFamily = FontFamily.Monospace
             )
-            OutlinedButton(
-                onClick = onClearLogs,
-                shape = RoundedCornerShape(4.dp)
-            ) {
-                Text("CLEAR", color = MonoColors.TextMuted, fontSize = 11.sp)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedButton(
+                    onClick = {
+                        val fullText = logs.joinToString("\n") { "[${it.timestamp}] ${it.message}" }
+                        if (fullText.isNotEmpty()) {
+                            clipboard.setText(AnnotatedString(fullText))
+                            copiedFeedback = true
+                        }
+                    },
+                    enabled = logs.isNotEmpty(),
+                    shape = RoundedCornerShape(4.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        text = if (copiedFeedback) "COPIED!" else "COPY",
+                        color = if (copiedFeedback) MonoColors.StatusGreen else MonoColors.TextWhite,
+                        fontSize = 11.sp
+                    )
+                }
+                OutlinedButton(
+                    onClick = onClearLogs,
+                    shape = RoundedCornerShape(4.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                ) {
+                    Text("CLEAR", color = MonoColors.TextMuted, fontSize = 11.sp)
+                }
             }
         }
 
         Spacer(modifier = Modifier.height(6.dp))
 
-        LazyColumn(
+        SelectionContainer(
             modifier = Modifier
                 .fillMaxSize()
                 .background(MonoColors.PanelBg, RoundedCornerShape(4.dp))
                 .border(1.dp, MonoColors.Border, RoundedCornerShape(4.dp))
-                .padding(8.dp),
-            reverseLayout = true
+                .padding(8.dp)
         ) {
-            val reversed = logs.asReversed()
-            items(reversed) { entry ->
-                Text(
-                    text = "[${entry.timestamp}] ${entry.message}",
-                    color = MonoColors.TextWhite,
-                    fontSize = 11.sp,
-                    fontFamily = FontFamily.Monospace,
-                    modifier = Modifier.padding(vertical = 3.dp)
-                )
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                reverseLayout = true
+            ) {
+                val reversed = logs.asReversed()
+                items(reversed) { entry ->
+                    Text(
+                        text = "[${entry.timestamp}] ${entry.message}",
+                        color = MonoColors.TextWhite,
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                        modifier = Modifier.padding(vertical = 3.dp)
+                    )
+                }
             }
         }
     }

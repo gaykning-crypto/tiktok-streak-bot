@@ -415,11 +415,59 @@ object TikTokDomScripts {
     """.trimIndent()
 
     /**
-     * Step 1 of sending: focus composer and insert message via React/Draft.js/Lexical-compatible
-     * ClipboardEvent('paste') -> execCommand('insertText') -> InputEvent('beforeinput').
-     * Deliberately does NOT press Enter synchronously so React 18 can commit EditorState first.
+     * Step 1a of sending: focus composer, clear existing draft, and dispatch ONLY a synthetic
+     * ClipboardEvent('paste') so React 18 / Draft.js / Lexical can commit asynchronously without
+     * execCommand creating unmanaged orphan text nodes on top of the pasted draft.
      */
-    fun scriptInsertMessage(message: String): String {
+    fun scriptInsertViaPaste(message: String): String {
+        val quotedMsg = JSONObject.quote(message)
+        return """
+            (function() {
+                $JS_FIND_EDITOR_FN
+                var msg = $quotedMsg;
+                var box = findEditorBox();
+                if (!box) {
+                    return JSON.stringify({ ok: false, detail: "input-not-found" });
+                }
+
+                try {
+                    box.click();
+                    box.focus();
+                    var range = document.createRange();
+                    range.selectNodeContents(box);
+                    var sel = window.getSelection();
+                    sel.removeAllRanges();
+                    sel.addRange(range);
+                    document.execCommand('delete', false, null);
+                } catch (e) {}
+
+                var dispatched = false;
+                try {
+                    var dt = new DataTransfer();
+                    dt.setData('text/plain', msg);
+                    var pasteEvt = new ClipboardEvent('paste', {
+                        clipboardData: dt,
+                        bubbles: true,
+                        cancelable: true
+                    });
+                    box.dispatchEvent(pasteEvt);
+                    dispatched = true;
+                } catch (e) {}
+
+                var cur = readEditorText(box);
+                return JSON.stringify({
+                    ok: dispatched,
+                    detail: "paste:len=" + cur.length
+                });
+            })();
+        """.trimIndent()
+    }
+
+    /**
+     * Step 1b fallback (invoked ONLY if paste did not populate the composer after settling):
+     * Uses execCommand('insertText') or InputEvent('beforeinput').
+     */
+    fun scriptInsertViaExecCommand(message: String): String {
         val quotedMsg = JSONObject.quote(message)
         return """
             (function() {
@@ -442,38 +490,16 @@ object TikTokDomScripts {
                     } catch (e) {}
                 }
 
-                selectAllInBox();
-                try { document.execCommand('delete', false, null); } catch (e) {}
-
                 var method = "none";
-
-                // 1. Primary: synthetic ClipboardEvent('paste') with DataTransfer (updates Draft.js & Lexical state even offscreen)
                 try {
-                    var dt = new DataTransfer();
-                    dt.setData('text/plain', msg);
-                    var pasteEvt = new ClipboardEvent('paste', {
-                        clipboardData: dt,
-                        bubbles: true,
-                        cancelable: true
-                    });
-                    box.dispatchEvent(pasteEvt);
-                    if (readEditorText(box).indexOf(msg.trim()) !== -1) {
-                        method = "paste";
+                    selectAllInBox();
+                    document.execCommand('delete', false, null);
+                    var okExec = document.execCommand('insertText', false, msg);
+                    if (okExec && readEditorText(box).indexOf(msg.trim()) !== -1) {
+                        method = "execCommand";
                     }
                 } catch (e) {}
 
-                // 2. Fallback: execCommand('insertText')
-                if (method === "none") {
-                    try {
-                        selectAllInBox();
-                        var okExec = document.execCommand('insertText', false, msg);
-                        if (okExec && readEditorText(box).indexOf(msg.trim()) !== -1) {
-                            method = "execCommand";
-                        }
-                    } catch (e) {}
-                }
-
-                // 3. Fallback: beforeinput + input (still React-friendly without stuffing raw textContent)
                 if (method === "none") {
                     try {
                         selectAllInBox();
@@ -503,11 +529,14 @@ object TikTokDomScripts {
         """.trimIndent()
     }
 
+    // Primary compatibility entry used by unit tests
+    fun scriptInsertMessage(message: String): String = scriptInsertViaPaste(message)
+
     /**
      * Step 2 of sending (invoked after React 18 commits EditorState):
-     * Fires STRICTLY ONE send trigger — clicks TikTok's visible Send button ONCE and returns
-     * immediately, or falls back to a single Enter keydown ONLY when no Send button is found.
-     * Never fires both synchronously so React 18 cannot submit duplicate messages.
+     * Checks explicit send-button selectors in strict priority order (never matching generic DIV
+     * wrappers), clicks ONCE and returns immediately, or falls back to a single Enter keydown ONLY
+     * when no explicit Send button is visible.
      */
     val SCRIPT_TRIGGER_SEND = """
         (function() {
@@ -520,30 +549,49 @@ object TikTokDomScripts {
                 return JSON.stringify({ ok: true, detail: "already-cleared" });
             }
 
-            var sendSel = "[data-e2e='message-send'], svg[data-e2e='message-send'], [data-e2e='dm-new-send-button'], [data-e2e='message-send-button'], [data-e2e='dm-send-btn'], [class*='StyledSendButton'], [class*='SendButton'], button[aria-label*='Send']";
-            var sendBtn = document.querySelector(sendSel);
+            var prioritySels = [
+                "svg[data-e2e='message-send']",
+                "[data-e2e='message-send']",
+                "[data-e2e='dm-new-send-button']",
+                "[data-e2e='message-send-button']",
+                "[data-e2e='dm-send-btn']",
+                "button[aria-label*='Send']"
+            ];
+
+            var sendBtn = null;
+            for (var i = 0; i < prioritySels.length; i++) {
+                var cand = document.querySelector(prioritySels[i]);
+                if (cand) {
+                    var cr = cand.getBoundingClientRect ? cand.getBoundingClientRect() : null;
+                    if (cr && cr.width > 0 && cr.height > 0) {
+                        sendBtn = cand;
+                        break;
+                    }
+                }
+            }
             if (!sendBtn) {
                 var editorRoot = document.querySelector("div[data-e2e='dm-new-input-editor']") || box.parentElement;
                 var container = editorRoot ? (editorRoot.parentElement || editorRoot) : null;
                 if (container) {
-                    sendBtn = container.querySelector("svg[data-e2e], [class*='Send'], button[type='submit']");
+                    var scoped = container.querySelector("svg[data-e2e*='send'], button[type='submit']");
+                    if (scoped) {
+                        var sr = scoped.getBoundingClientRect ? scoped.getBoundingClientRect() : null;
+                        if (sr && sr.width > 0 && sr.height > 0) sendBtn = scoped;
+                    }
                 }
             }
 
             if (sendBtn) {
-                var r = sendBtn.getBoundingClientRect();
-                if (r.width > 0 && r.height > 0) {
-                    var btnTag = (sendBtn.tagName || 'EL') + "(" + (sendBtn.getAttribute('data-e2e') || sendBtn.getAttribute('class') || '').slice(0, 24) + ")";
-                    try {
-                        sendBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
-                    } catch (e) {
-                        if (sendBtn.click) sendBtn.click();
-                    }
-                    return JSON.stringify({ ok: true, detail: "btn:" + btnTag });
+                var btnTag = (sendBtn.tagName || 'EL') + "(" + (sendBtn.getAttribute('data-e2e') || sendBtn.getAttribute('aria-label') || '').slice(0, 24) + ")";
+                try {
+                    sendBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
+                } catch (e) {
+                    if (sendBtn.click) sendBtn.click();
                 }
+                return JSON.stringify({ ok: true, detail: "btn:" + btnTag });
             }
 
-            // Fallback ONLY when no visible Send button was found: dispatch single Enter keydown
+            // Fallback ONLY when no explicit visible Send button was found: single Enter keydown
             box.focus();
             var opts = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, charCode: 13, bubbles: true, cancelable: true };
             box.dispatchEvent(new KeyboardEvent('keydown', opts));
@@ -552,7 +600,54 @@ object TikTokDomScripts {
     """.trimIndent()
 
     /**
-     * Step 3: Verify our message actually left the composer (ignoring placeholder text).
+     * Counts rendered message elements matching `expectedMessage` inside the active right-hand chat
+     * pane (strictly excluding both the composer input box and the left conversation list).
+     * Comparing count before vs after Send proves real delivery even if Draft.js/Lexical leaves a
+     * stale DOM text node inside contenteditable on a locked screen.
+     */
+    fun scriptCountChatMessageMatches(expectedMessage: String): String {
+        val quotedExpected = JSONObject.quote(expectedMessage.trim())
+        return """
+            (function() {
+                $JS_FIND_EDITOR_FN
+                $JS_FIND_SCROLL_CONTAINER_FN
+                var expected = $quotedExpected;
+                if (!expected) return JSON.stringify({ count: 0 });
+                var box = findEditorBox();
+                var composerRoot = box ? (box.closest("[data-e2e='dm-new-input-editor'], [data-e2e='chat-input']") || box) : null;
+                var leftList = findConversationScrollList();
+
+                var scope = document.body;
+                var cur = composerRoot ? composerRoot.parentElement : null;
+                while (cur && cur !== document.body && cur !== document.documentElement) {
+                    if (leftList && cur.contains(leftList)) break;
+                    var r = cur.getBoundingClientRect ? cur.getBoundingClientRect() : null;
+                    if (r && r.width >= 300 && r.height >= 250) {
+                        scope = cur;
+                    }
+                    cur = cur.parentElement;
+                }
+
+                var count = 0;
+                var nodes = scope.querySelectorAll("p, span, div");
+                for (var i = 0; i < nodes.length; i++) {
+                    var n = nodes[i];
+                    if (composerRoot && composerRoot.contains(n)) continue;
+                    if (leftList && leftList.contains(n)) continue;
+                    if (n.children && n.children.length > 0) continue;
+                    var t = (n.textContent || '').replace(/[\u200B\uFEFF]/g, '').trim();
+                    if (t === expected) {
+                        count++;
+                    }
+                }
+                return JSON.stringify({ count: count });
+            })();
+        """.trimIndent()
+    }
+
+    /**
+     * Step 3: Verify our message actually left the composer (checking both text content and
+     * Draft.js/Lexical empty placeholder visibility).
      */
     fun scriptVerifyInputCleared(expectedMessage: String = ""): String {
         val quotedExpected = JSONObject.quote(expectedMessage.trim())
@@ -562,8 +657,19 @@ object TikTokDomScripts {
                 var expected = $quotedExpected;
                 var box = findEditorBox();
                 if (!box) return JSON.stringify({ cleared: false, remaining: "no-box" });
+                var composerRoot = box.closest ? (box.closest("[data-e2e='dm-new-input-editor'], [data-e2e='chat-input']") || box.parentElement) : box.parentElement;
+                var placeholderVisible = false;
+                if (composerRoot) {
+                    var ph = composerRoot.querySelector("[class*='DraftEditorPlaceholder'], [class*='Placeholder']");
+                    if (ph) {
+                        var pr = ph.getBoundingClientRect ? ph.getBoundingClientRect() : null;
+                        if (pr && pr.width > 0 && pr.height > 0 && (ph.textContent || '').trim().length > 0) {
+                            placeholderVisible = true;
+                        }
+                    }
+                }
                 var txt = readEditorText(box);
-                var cleared = (txt.length === 0) || (expected.length > 0 && txt.indexOf(expected) === -1);
+                var cleared = placeholderVisible || (txt.length === 0) || (expected.length > 0 && txt.indexOf(expected) === -1);
                 return JSON.stringify({ cleared: cleared, remaining: txt.slice(0, 40) });
             })();
         """.trimIndent()
