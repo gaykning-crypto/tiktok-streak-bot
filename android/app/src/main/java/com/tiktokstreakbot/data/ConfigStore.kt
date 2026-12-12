@@ -141,9 +141,22 @@ class ConfigStore(private val configFile: File) {
             val cleanName = conv.name.trim()
             if (conv.id.isBlank() || isDisallowedName(cleanName)) continue
             val cleanPreview = conv.lastMessagePreview?.trim()?.ifEmpty { null }
-            val prev = existing[conv.id]
+            var prev = existing[conv.id]
+            if (prev == null) {
+                // Migrate legacy fallback ID (chat_* / contact_*) with identical name so one friend is never duplicated
+                val legacyEntry = merged.entries.firstOrNull { (oldId, oldTarget) ->
+                    oldId != conv.id &&
+                        (oldId.startsWith("chat_") || oldId.startsWith("contact_")) &&
+                        oldTarget.name.trim().equals(cleanName, ignoreCase = true)
+                }
+                if (legacyEntry != null) {
+                    prev = legacyEntry.value
+                    merged.remove(legacyEntry.key)
+                }
+            }
             merged[conv.id] = if (prev != null) {
                 prev.copy(
+                    id = conv.id,
                     name = cleanName,
                     lastMessagePreview = cleanPreview ?: prev.lastMessagePreview
                 )

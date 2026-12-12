@@ -321,4 +321,24 @@ class ConfigStoreTest {
         store.updateSchedule(true, "23:00", "00:00", true, inboxAutoRefreshHours = 99)
         assertEquals(12, ConfigStore(file).getConfig().schedule.inboxAutoRefreshHours)
     }
+
+    @Test
+    fun migratesLegacyFallbackIdToRealConvIdWithoutDuplicatingFriend() {
+        val file = File(tempFolder.root, "config.json")
+        val store = ConfigStore(file)
+        store.mergeFetchedConversations(listOf(ConversationSummary("chat_sillaphat", "Sillaphat")))
+        store.setFriendEnabled("chat_sillaphat", true)
+        store.recordStreakSent("chat_sillaphat", LocalDateTime.of(2026, 12, 12, 0, 2, 0))
+
+        // Later inbox sync discovers real data-conv-id for the same friend
+        store.mergeFetchedConversations(listOf(ConversationSummary("conv_999", "Sillaphat", "🔥")))
+
+        val friends = ConfigStore(file).getConfig().friends
+        assertEquals(1, friends.size)
+        assertNull(friends["chat_sillaphat"])
+        val migrated = friends["conv_999"]!!
+        assertEquals("Sillaphat", migrated.name)
+        assertTrue(migrated.enabled)
+        assertEquals("2026-12-12T00:02:00", migrated.lastSent)
+    }
 }

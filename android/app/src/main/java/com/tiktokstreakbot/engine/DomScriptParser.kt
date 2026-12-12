@@ -22,6 +22,12 @@ object DomScriptParser {
         val atEnd: Boolean
     )
 
+    data class ActiveHeaderResult(
+        val found: Boolean,
+        val name: String = "",
+        val rawText: String = ""
+    )
+
     private val NOTIFICATION_ACTIVITY_PHRASES = listOf(
         "started following you",
         "liked your video",
@@ -126,6 +132,32 @@ object DomScriptParser {
         val text = unquoteJsEvalResult(rawEvalResult)
         if (text.isBlank()) return false
         return runCatching { JSONObject(text).optBoolean("found", false) }.getOrDefault(false)
+    }
+
+    fun parseActiveHeaderResult(rawEvalResult: String?): ActiveHeaderResult {
+        val text = unquoteJsEvalResult(rawEvalResult)
+        if (text.isBlank()) return ActiveHeaderResult(found = false)
+        return try {
+            val obj = JSONObject(text)
+            ActiveHeaderResult(
+                found = obj.optBoolean("found", false),
+                name = obj.safeOptString("name").trim(),
+                rawText = obj.safeOptString("rawText").trim()
+            )
+        } catch (_: Exception) {
+            ActiveHeaderResult(found = false)
+        }
+    }
+
+    fun doesHeaderMatchTarget(header: ActiveHeaderResult, targetName: String): Boolean {
+        val target = targetName.trim().lowercase()
+        if (target.isEmpty() || !header.found) return false
+        val headerName = header.name.trim().lowercase()
+        val headerRaw = header.rawText.trim().lowercase()
+        if (headerName == "messages") return false
+        return headerName == target ||
+            (headerName.length >= 2 && (headerName.contains(target) || target.contains(headerName))) ||
+            headerRaw.contains(target)
     }
 
     fun parseScrollResult(rawEvalResult: String?): ScrollResult {

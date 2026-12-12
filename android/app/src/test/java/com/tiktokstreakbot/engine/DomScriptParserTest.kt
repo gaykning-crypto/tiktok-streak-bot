@@ -125,6 +125,8 @@ class DomScriptParserTest {
         assertTrue(insertScript.contains("DataTransfer"))
 
         assertTrue(TikTokDomScripts.SCRIPT_TRIGGER_SEND.contains("[data-e2e='message-send']"))
+        assertFalse(TikTokDomScripts.SCRIPT_TRIGGER_SEND.contains("pointerdown"))
+        assertTrue(TikTokDomScripts.SCRIPT_GET_ACTIVE_CHAT_HEADER.contains("chat-room-header"))
 
         val verifyScript = TikTokDomScripts.scriptVerifyInputCleared("🔥")
         assertTrue(verifyScript.contains(JSONObject.quote("🔥")))
@@ -137,7 +139,27 @@ class DomScriptParserTest {
         val subIdx = selectScript.indexOf("indexOf(targetName)")
         assertTrue(exactIdx in 0 until subIdx)
         assertTrue(selectScript.contains("collectConversationItems"))
+        assertFalse(selectScript.contains("fields.rawText"))
         assertTrue(TikTokDomScripts.SCRIPT_SCRAPE_CONVERSATIONS.contains("collectConversationItems"))
         assertTrue(TikTokDomScripts.scriptScrollConversationList(400).contains("new Event('scroll'"))
+    }
+
+    @Test
+    fun parsesAndMatchesActiveChatHeaderSafely() {
+        val header = DomScriptParser.parseActiveHeaderResult(
+            JSONObject.quote("""{"found":true,"name":"Sillaphat","rawText":"Sillaphat\n@sillaphat"}""")
+        )
+        assertTrue(header.found)
+        assertEquals("Sillaphat", header.name)
+        assertTrue(DomScriptParser.doesHeaderMatchTarget(header, "Sillaphat"))
+        assertTrue(DomScriptParser.doesHeaderMatchTarget(header, "sillaphat"))
+        assertFalse(DomScriptParser.doesHeaderMatchTarget(header, "Alice"))
+        assertFalse(DomScriptParser.doesHeaderMatchTarget(DomScriptParser.parseActiveHeaderResult("null"), "Sillaphat"))
+        assertFalse(
+            DomScriptParser.doesHeaderMatchTarget(
+                DomScriptParser.ActiveHeaderResult(found = true, name = "Messages", rawText = "Messages"),
+                "Alice"
+            )
+        )
     }
 }

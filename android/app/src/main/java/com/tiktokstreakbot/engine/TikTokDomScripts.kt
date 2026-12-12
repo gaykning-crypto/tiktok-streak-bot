@@ -318,13 +318,27 @@ object TikTokDomScripts {
                 $JS_CONVERSATION_HELPERS_FN
                 var uid = $quotedId;
                 var targetName = $quotedName;
+                var targetLower = (targetName || '').trim().toLowerCase();
+
+                function pickClickTarget(row) {
+                    if (!row) return null;
+                    var inner = row.querySelector("[data-e2e='dm-new-conversation-item'], [data-e2e='chat-item'], [data-e2e='chat-list-item']");
+                    if (inner) return inner;
+                    var nick = firstSelectorMatch(row, NICK_SELECTORS, null).el;
+                    return nick || row;
+                }
 
                 function clickIfVisible(el) {
                     if (!el) return false;
                     var r = el.getBoundingClientRect();
                     if (r.width <= 0 || r.height <= 0) return false;
                     el.scrollIntoView({ block: 'center' });
-                    el.click();
+                    var target = pickClickTarget(el);
+                    try {
+                        target.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
+                    } catch (e) {
+                        target.click();
+                    }
                     return true;
                 }
 
@@ -337,27 +351,27 @@ object TikTokDomScripts {
                     }
                 }
 
-                if (targetName) {
+                if (targetLower) {
                     var items = collectConversationItems();
                     var extracted = [];
                     for (var e = 0; e < items.length; e++) {
                         extracted.push({ el: items[e], fields: extractRowFields(items[e]) });
                     }
                     for (var i = 0; i < extracted.length; i++) {
-                        var txt = extracted[i].fields.name;
+                        var txt = (extracted[i].fields.name || '').trim();
                         if (txt && txt === targetName && clickIfVisible(extracted[i].el)) {
                             return JSON.stringify({ found: true });
                         }
                     }
-                    for (var s = 0; s < extracted.length; s++) {
-                        var txtSub = extracted[s].fields.name;
-                        if (txtSub && txtSub.indexOf(targetName) !== -1 && clickIfVisible(extracted[s].el)) {
+                    for (var ci = 0; ci < extracted.length; ci++) {
+                        var txtCi = (extracted[ci].fields.name || '').trim().toLowerCase();
+                        if (txtCi && txtCi === targetLower && clickIfVisible(extracted[ci].el)) {
                             return JSON.stringify({ found: true });
                         }
                     }
-                    for (var j = 0; j < extracted.length; j++) {
-                        var raw = extracted[j].fields.rawText;
-                        if (raw && raw.indexOf(targetName) !== -1 && clickIfVisible(extracted[j].el)) {
+                    for (var s = 0; s < extracted.length; s++) {
+                        var txtSub = (extracted[s].fields.name || '').trim();
+                        if (txtSub && txtSub.indexOf(targetName) !== -1 && clickIfVisible(extracted[s].el)) {
                             return JSON.stringify({ found: true });
                         }
                     }
@@ -366,6 +380,39 @@ object TikTokDomScripts {
             })();
         """.trimIndent()
     }
+
+    val SCRIPT_GET_ACTIVE_CHAT_HEADER = """
+        (function() {
+            var headerSels = [
+                "[data-e2e='chat-room-header'] [data-e2e*='nickname']",
+                "[data-e2e='chat-room-header'] [class*='Nickname']",
+                "[data-e2e='chat-room-header'] a[href*='@']",
+                "[data-e2e='dm-chat-header'] [class*='Nickname']",
+                "[class*='DivChatHeader'] [class*='PHeaderNickname']",
+                "[class*='DivChatHeader'] [class*='SpanHeaderNickname']",
+                "[class*='DivChatHeader'] [class*='Nickname']",
+                "[class*='ChatHeader'] [class*='Nickname']",
+                "[class*='ChatHeader'] a[href*='@']",
+                "[class*='PHeaderNickname']",
+                "[class*='SpanHeaderNickname']",
+                "[data-e2e='chat-room-header']",
+                "[data-e2e='dm-chat-header']",
+                "[class*='DivChatHeader']"
+            ];
+            for (var i = 0; i < headerSels.length; i++) {
+                var el = document.querySelector(headerSels[i]);
+                if (!el) continue;
+                var r = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+                if (r && (r.width <= 0 || r.height <= 0)) continue;
+                var raw = (el.innerText || el.textContent || '').trim();
+                if (!raw) continue;
+                var lines = raw.split(/\r?\n/).map(function(v) { return v.trim(); }).filter(function(v) { return v.length > 0; });
+                var name = lines.length > 0 ? lines[0] : raw;
+                return JSON.stringify({ found: true, name: name, rawText: raw.slice(0, 120) });
+            }
+            return JSON.stringify({ found: false, name: '', rawText: '' });
+        })();
+    """.trimIndent()
 
     /**
      * Step 1 of sending: focus composer and insert message via React/Draft.js/Lexical-compatible
@@ -458,7 +505,9 @@ object TikTokDomScripts {
 
     /**
      * Step 2 of sending (invoked after React 18 commits EditorState):
-     * Clicks TikTok's Send button (including SVG icon [data-e2e='message-send']) and dispatches Enter.
+     * Fires STRICTLY ONE send trigger — clicks TikTok's visible Send button ONCE and returns
+     * immediately, or falls back to a single Enter keydown ONLY when no Send button is found.
+     * Never fires both synchronously so React 18 cannot submit duplicate messages.
      */
     val SCRIPT_TRIGGER_SEND = """
         (function() {
@@ -471,20 +520,6 @@ object TikTokDomScripts {
                 return JSON.stringify({ ok: true, detail: "already-cleared" });
             }
 
-            function fireClick(el) {
-                if (!el) return false;
-                try {
-                    el.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true, view: window }));
-                    el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, view: window }));
-                    el.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, cancelable: true, view: window }));
-                    el.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, view: window }));
-                    el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
-                    return true;
-                } catch (e) {
-                    return false;
-                }
-            }
-
             var sendSel = "[data-e2e='message-send'], svg[data-e2e='message-send'], [data-e2e='dm-new-send-button'], [data-e2e='message-send-button'], [data-e2e='dm-send-btn'], [class*='StyledSendButton'], [class*='SendButton'], button[aria-label*='Send']";
             var sendBtn = document.querySelector(sendSel);
             if (!sendBtn) {
@@ -495,31 +530,24 @@ object TikTokDomScripts {
                 }
             }
 
-            var clicked = false;
-            var btnTag = "none";
             if (sendBtn) {
                 var r = sendBtn.getBoundingClientRect();
                 if (r.width > 0 && r.height > 0) {
-                    btnTag = (sendBtn.tagName || 'EL') + "(" + (sendBtn.getAttribute('data-e2e') || sendBtn.getAttribute('class') || '').slice(0, 24) + ")";
-                    clicked = fireClick(sendBtn);
+                    var btnTag = (sendBtn.tagName || 'EL') + "(" + (sendBtn.getAttribute('data-e2e') || sendBtn.getAttribute('class') || '').slice(0, 24) + ")";
+                    try {
+                        sendBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
+                    } catch (e) {
+                        if (sendBtn.click) sendBtn.click();
+                    }
+                    return JSON.stringify({ ok: true, detail: "btn:" + btnTag });
                 }
             }
 
-            // Also dispatch Enter key sequence on focused composer if text still present
-            var sentEnter = false;
-            if (readEditorText(box).length > 0) {
-                box.focus();
-                var opts = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, charCode: 13, bubbles: true, cancelable: true };
-                box.dispatchEvent(new KeyboardEvent('keydown', opts));
-                box.dispatchEvent(new KeyboardEvent('keypress', opts));
-                box.dispatchEvent(new KeyboardEvent('keyup', opts));
-                sentEnter = true;
-            }
-
-            return JSON.stringify({
-                ok: clicked || sentEnter,
-                detail: (clicked ? "btn:" + btnTag : "no-btn") + (sentEnter ? "+enter" : "")
-            });
+            // Fallback ONLY when no visible Send button was found: dispatch single Enter keydown
+            box.focus();
+            var opts = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, charCode: 13, bubbles: true, cancelable: true };
+            box.dispatchEvent(new KeyboardEvent('keydown', opts));
+            return JSON.stringify({ ok: true, detail: "enter-only" });
         })();
     """.trimIndent()
 

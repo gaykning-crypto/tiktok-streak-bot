@@ -163,8 +163,14 @@ class TikTokWebViewEngine(
                 var sent = 0
                 var failed = 0
                 val skipped = enabled.size - pending.size
+                val seenNames = HashSet<String>()
 
                 for (target in pending) {
+                    val normName = target.name.trim().lowercase()
+                    if (normName.isNotEmpty() && !seenNames.add(normName)) {
+                        onLog("${logPrefix}Skipping duplicate target entry for ${target.name}.")
+                        continue
+                    }
                     val msg = batchSequentialMsg ?: configStore.getNextMessage()
                     onLog("${logPrefix}Sending '$msg' to ${target.name}...")
 
@@ -273,6 +279,18 @@ class TikTokWebViewEngine(
             return false
         }
 
+        val activeCheck = waitForConversationActive(webView, name)
+        if (!activeCheck.ok) {
+            configStore.recordDispatchOutcome(
+                userId = userId,
+                ok = false,
+                isTest = isTest,
+                failureReason = "wrong chat open"
+            )
+            onLog("${logPrefix}✗ Refused to send to $name — active chat stayed on '${activeCheck.detail}'")
+            return false
+        }
+
         val editorReady = waitForInputEditor(webView)
         if (!editorReady) {
             configStore.recordDispatchOutcome(
@@ -316,22 +334,18 @@ class TikTokWebViewEngine(
         // Let React 18 / Draft.js commit EditorState and mount/enable TikTok's Send button
         delay(450)
 
-        // Step 2: Click Send button (including SVG [data-e2e='message-send']) and fire JS Enter
+        // Step 2: Fire strictly ONE send trigger (click Send button OR single Enter fallback)
         val sendRes = DomScriptParser.parseTypeAndSendResult(
             evalJs(webView, TikTokDomScripts.SCRIPT_TRIGGER_SEND)
         )
 
-        // Step 3: Check if cleared; if not, dispatch native trusted Android KEYCODE_ENTER + retry Send
-        delay(400)
-        var verify = DomScriptParser.parseInputClearedDetail(
-            evalJs(webView, TikTokDomScripts.scriptVerifyInputCleared(message))
-        )
+        // Step 3: Wait patiently (up to 2.5s) for TikTok/React to clear composer before ANY fallback
+        var verify = waitForInputCleared(webView, message, timeoutMs = 2_500L)
         var usedNativeEnter = false
         if (!verify.cleared) {
+            // Single native trusted KEYCODE_ENTER fallback (never re-clicks Send button)
             usedNativeEnter = true
             dispatchNativeEnterKey(webView)
-            delay(350)
-            evalJs(webView, TikTokDomScripts.SCRIPT_TRIGGER_SEND)
             verify = waitForInputCleared(webView, message, timeoutMs = 2_000L)
         }
 
@@ -343,6 +357,7 @@ class TikTokWebViewEngine(
                 sentMessage = message
             )
             onLog("${logPrefix}✓ Sent streak to $name")
+            delay(600)
             true
         } else {
             configStore.recordDispatchOutcome(
@@ -354,6 +369,37 @@ class TikTokWebViewEngine(
             val diag = "type=${insertRes.detail}, send=${sendRes.detail}${if (usedNativeEnter) "+nativeEnter" else ""}, rem='${verify.remaining}'"
             onLog("${logPrefix}✗ Message remained in input box for $name ($diag)")
             false
+        }
+    }
+
+    private suspend fun waitForConversationActive(
+        webView: WebView,
+        targetName: String,
+        timeoutMs: Long = 2_500L
+    ): DomScriptParser.ActionBoolResult {
+        // Give React a moment to switch the right-hand chat pane after clicking a row
+        delay(350)
+        val deadline = System.currentTimeMillis() + timeoutMs
+        var sawAnyHeader = false
+        var lastHeaderName = ""
+        while (System.currentTimeMillis() < deadline) {
+            val header = DomScriptParser.parseActiveHeaderResult(
+                evalJs(webView, TikTokDomScripts.SCRIPT_GET_ACTIVE_CHAT_HEADER)
+            )
+            if (header.found) {
+                sawAnyHeader = true
+                lastHeaderName = header.name
+                if (DomScriptParser.doesHeaderMatchTarget(header, targetName)) {
+                    return DomScriptParser.ActionBoolResult(true, header.name)
+                }
+            }
+            delay(200)
+        }
+        // Only abort if we actually observed a chat header AND it belongs to a DIFFERENT chat
+        return if (sawAnyHeader) {
+            DomScriptParser.ActionBoolResult(false, lastHeaderName)
+        } else {
+            DomScriptParser.ActionBoolResult(true, "header-unavailable")
         }
     }
 
