@@ -182,10 +182,7 @@ class TikTokStreakApp : Application() {
     fun deleteAccountCompletely(accountId: String) {
         val removed = accountRegistry.removeAccount(accountId) ?: return
         val runtime = accountRuntimes.remove(accountId)
-        (runtime?.sessionStore as? SessionStore)?.let { store ->
-            store.clearSession()
-            store.purgeAccountPrefs()
-        }
+        (runtime?.sessionStore as? SessionStore)?.purgeAccountPrefs()
         WebViewProfileSupport.deleteIsolatedProfile(removed.profileName)
         runCatching { File(filesDir, "accounts/${removed.id}").deleteRecursively() }
         logStore.append("Removed account [${removed.displayLabel}] and wiped its isolated session.")

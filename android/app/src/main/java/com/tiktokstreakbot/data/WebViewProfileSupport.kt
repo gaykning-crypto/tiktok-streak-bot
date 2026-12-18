@@ -98,14 +98,12 @@ object WebViewProfileSupport {
         }
         runOnMainThread {
             if (!isMultiProfileSupported()) return@runOnMainThread
-            val cm = getCookieManagerOrNull(cleanProfile)
-            runCatching {
-                cm?.removeAllCookies {
-                    runCatching { cm.flush() }
-                }
+            val existing = runCatching { ProfileStore.getInstance().getProfile(cleanProfile) }.getOrNull()
+            if (existing != null) {
+                runCatching { existing.cookieManager.removeAllCookies(null) }
+                runCatching { existing.webStorage.deleteAllData() }
+                runCatching { ProfileStore.getInstance().deleteProfile(cleanProfile) }
             }
-            runCatching { getWebStorageOrNull(cleanProfile)?.deleteAllData() }
-            runCatching { ProfileStore.getInstance().deleteProfile(cleanProfile) }
         }
     }
 }

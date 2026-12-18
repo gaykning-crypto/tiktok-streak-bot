@@ -51,122 +51,134 @@ class AccountRegistryStore(
         _accountsFlow.value.firstOrNull { it.id == accountId }
     }
 
-    fun load(): List<AccountSlot> = synchronized(lock) {
-        val bakFile = File(registryFile.parentFile, "${registryFile.name}.bak")
-        if (!registryFile.exists() && !bakFile.exists()) {
-            val initial = if (seedDefaultIfEmpty) {
-                listOf(
-                    AccountSlot(
-                        id = "acc_1",
-                        label = "Account 1",
-                        profileName = "tsb_acc_1",
-                        enabled = true
+    fun load(): List<AccountSlot> {
+        synchronized(lock) {
+            val bakFile = File(registryFile.parentFile, "${registryFile.name}.bak")
+            if (!registryFile.exists() && !bakFile.exists()) {
+                val initial = if (seedDefaultIfEmpty) {
+                    listOf(
+                        AccountSlot(
+                            id = "acc_1",
+                            label = "Account 1",
+                            profileName = "tsb_acc_1",
+                            enabled = true
+                        )
                     )
-                )
-            } else {
-                emptyList()
+                } else {
+                    emptyList()
+                }
+                _accountsFlow.value = initial
+                saveUnlocked(initial)
+                return initial
             }
-            _accountsFlow.value = initial
-            saveUnlocked(initial)
-            return initial
-        }
 
-        val parsed = runCatching {
-            parseJson(JSONObject(registryFile.readText(Charsets.UTF_8)))
-        }.recoverCatching {
-            if (bakFile.exists()) {
-                parseJson(JSONObject(bakFile.readText(Charsets.UTF_8)))
-            } else {
-                throw it
+            val parsed = runCatching {
+                parseJson(JSONObject(registryFile.readText(Charsets.UTF_8)))
+            }.recoverCatching {
+                if (bakFile.exists()) {
+                    parseJson(JSONObject(bakFile.readText(Charsets.UTF_8)))
+                } else {
+                    throw it
+                }
+            }.getOrElse {
+                val fallback = if (seedDefaultIfEmpty) {
+                    listOf(AccountSlot(id = "acc_1", label = "Account 1", profileName = "tsb_acc_1", enabled = true))
+                } else {
+                    emptyList()
+                }
+                saveUnlocked(fallback)
+                fallback
             }
-        }.getOrElse {
-            val fallback = if (seedDefaultIfEmpty) {
-                listOf(AccountSlot(id = "acc_1", label = "Account 1", profileName = "tsb_acc_1", enabled = true))
-            } else {
-                emptyList()
-            }
-            saveUnlocked(fallback)
-            fallback
-        }
 
-        _accountsFlow.value = parsed
-        parsed
+            _accountsFlow.value = parsed
+            return parsed
+        }
     }
 
-    fun addAccount(label: String? = null): AccountSlot = synchronized(lock) {
-        val current = _accountsFlow.value
-        val existingIds = current.map { it.id }.toSet()
-        var seq = current.size + 1
-        while ("acc_$seq" in existingIds) {
-            seq++
-        }
-        val suffix = UUID.randomUUID().toString().replace("-", "").take(6).lowercase()
-        val id = if ("acc_$seq" !in existingIds && current.size < 99) "acc_$seq" else "acc_${seq}_$suffix"
-        val profileName = sanitizeProfileName("tsb_$id", fallbackId = id)
-        val cleanLabel = label?.trim()?.takeIf { it.isNotEmpty() } ?: "Account $seq"
-        val created = AccountSlot(
-            id = id,
-            label = cleanLabel.take(40),
-            profileName = profileName,
-            enabled = true,
-            username = null
-        )
-        val updated = current + created
-        commitUnlocked(updated)
-        created
-    }
-
-    fun renameAccount(accountId: String, newLabel: String) = synchronized(lock) {
-        val clean = newLabel.trim().take(40)
-        if (clean.isEmpty()) return
-        val current = _accountsFlow.value
-        var changed = false
-        val updated = current.map { slot ->
-            if (slot.id == accountId && slot.label != clean) {
-                changed = true
-                slot.copy(label = clean)
-            } else {
-                slot
+    fun addAccount(label: String? = null): AccountSlot {
+        synchronized(lock) {
+            val current = _accountsFlow.value
+            val existingIds = current.map { it.id }.toSet()
+            var seq = current.size + 1
+            while ("acc_$seq" in existingIds) {
+                seq++
             }
+            val suffix = UUID.randomUUID().toString().replace("-", "").take(6).lowercase()
+            val id = if ("acc_$seq" !in existingIds && current.size < 99) "acc_$seq" else "acc_${seq}_$suffix"
+            val profileName = sanitizeProfileName("tsb_$id", fallbackId = id)
+            val cleanLabel = label?.trim()?.takeIf { it.isNotEmpty() } ?: "Account $seq"
+            val created = AccountSlot(
+                id = id,
+                label = cleanLabel.take(40),
+                profileName = profileName,
+                enabled = true,
+                username = null
+            )
+            val updated = current + created
+            commitUnlocked(updated)
+            return created
         }
-        if (changed) commitUnlocked(updated)
     }
 
-    fun setAccountEnabled(accountId: String, enabled: Boolean) = synchronized(lock) {
-        val current = _accountsFlow.value
-        var changed = false
-        val updated = current.map { slot ->
-            if (slot.id == accountId && slot.enabled != enabled) {
-                changed = true
-                slot.copy(enabled = enabled)
-            } else {
-                slot
+    fun renameAccount(accountId: String, newLabel: String) {
+        synchronized(lock) {
+            val clean = newLabel.trim().take(40)
+            if (clean.isEmpty()) return
+            val current = _accountsFlow.value
+            var changed = false
+            val updated = current.map { slot ->
+                if (slot.id == accountId && slot.label != clean) {
+                    changed = true
+                    slot.copy(label = clean)
+                } else {
+                    slot
+                }
             }
+            if (changed) commitUnlocked(updated)
         }
-        if (changed) commitUnlocked(updated)
     }
 
-    fun updateAccountUsername(accountId: String, username: String?) = synchronized(lock) {
-        val norm = ConfigStore.normalizeHandle(username) ?: return
-        val current = _accountsFlow.value
-        var changed = false
-        val updated = current.map { slot ->
-            if (slot.id == accountId && slot.username != norm) {
-                changed = true
-                slot.copy(username = norm)
-            } else {
-                slot
+    fun setAccountEnabled(accountId: String, enabled: Boolean) {
+        synchronized(lock) {
+            val current = _accountsFlow.value
+            var changed = false
+            val updated = current.map { slot ->
+                if (slot.id == accountId && slot.enabled != enabled) {
+                    changed = true
+                    slot.copy(enabled = enabled)
+                } else {
+                    slot
+                }
             }
+            if (changed) commitUnlocked(updated)
         }
-        if (changed) commitUnlocked(updated)
     }
 
-    fun removeAccount(accountId: String): AccountSlot? = synchronized(lock) {
-        val current = _accountsFlow.value
-        val target = current.firstOrNull { it.id == accountId } ?: return null
-        val updated = current.filterNot { it.id == accountId }
-        commitUnlocked(updated)
-        target
+    fun updateAccountUsername(accountId: String, username: String?) {
+        synchronized(lock) {
+            val norm = ConfigStore.normalizeHandle(username) ?: return
+            val current = _accountsFlow.value
+            var changed = false
+            val updated = current.map { slot ->
+                if (slot.id == accountId && slot.username != norm) {
+                    changed = true
+                    slot.copy(username = norm)
+                } else {
+                    slot
+                }
+            }
+            if (changed) commitUnlocked(updated)
+        }
+    }
+
+    fun removeAccount(accountId: String): AccountSlot? {
+        synchronized(lock) {
+            val current = _accountsFlow.value
+            val target = current.firstOrNull { it.id == accountId } ?: return null
+            val updated = current.filterNot { it.id == accountId }
+            commitUnlocked(updated)
+            return target
+        }
     }
 
     private fun commitUnlocked(updated: List<AccountSlot>) {
@@ -184,7 +196,7 @@ class AccountRegistryStore(
                 fos.fd.sync()
             }
             val bakFile = File(registryFile.parentFile, "${registryFile.name}.bak")
-            if (registryFile.exists()) {
+            if (registryFile.exists() && !bakFile.exists()) {
                 runCatching { registryFile.copyTo(bakFile, overwrite = true) }
             }
             if (!tmpFile.renameTo(registryFile)) {
@@ -193,6 +205,18 @@ class AccountRegistryStore(
                     fos.fd.sync()
                 }
                 tmpFile.delete()
+            }
+            val bakTmpFile = File(registryFile.parentFile, "${registryFile.name}.bak.tmp")
+            FileOutputStream(bakTmpFile).use { fos ->
+                fos.write(payload)
+                fos.fd.sync()
+            }
+            if (!bakTmpFile.renameTo(bakFile)) {
+                FileOutputStream(bakFile).use { fos ->
+                    fos.write(payload)
+                    fos.fd.sync()
+                }
+                bakTmpFile.delete()
             }
         }
     }

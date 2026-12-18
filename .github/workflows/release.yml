@@ -59,7 +59,14 @@ jobs:
       - name: Run Android JVM unit tests
         env:
           APP_VERSION_NAME: ${{ steps.version.outputs.version_name }}
-        run: gradle testDebugUnitTest --stacktrace
+        run: |
+          set -o pipefail
+          gradle testDebugUnitTest --stacktrace 2>&1 | tee "${{ runner.temp }}/gradle-test.log" || {
+            grep -E "^e: |FAILURE:|> Task .* FAILED|\* What went wrong:|Caused by:|AssertionError|Exception" "${{ runner.temp }}/gradle-test.log" | head -n 40 | while IFS= read -r line; do
+              echo "::error::$line"
+            done
+            exit 1
+          }
 
       - name: Decode release keystore
         id: keystore
@@ -103,13 +110,24 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
+          set -o pipefail
           mkdir -p "${{ runner.temp }}/android-apks"
           if [ "${{ steps.keystore.outputs.has_keystore }}" = "true" ]; then
-            gradle assembleSingleRelease assembleMultiRelease --stacktrace
+            gradle assembleSingleRelease assembleMultiRelease --stacktrace 2>&1 | tee "${{ runner.temp }}/gradle-build.log" || {
+              grep -E "^e: |FAILURE:|> Task .* FAILED|\* What went wrong:|Caused by:" "${{ runner.temp }}/gradle-build.log" | head -n 40 | while IFS= read -r line; do
+                echo "::error::$line"
+              done
+              exit 1
+            }
             cp app/build/outputs/apk/single/release/app-single-release.apk "${{ runner.temp }}/android-apks/TikTokStreakBot-android.apk"
             cp app/build/outputs/apk/multi/release/app-multi-release.apk "${{ runner.temp }}/android-apks/TikTokStreakBot-multi-android.apk"
           else
-            gradle assembleSingleDebug assembleMultiDebug --stacktrace
+            gradle assembleSingleDebug assembleMultiDebug --stacktrace 2>&1 | tee "${{ runner.temp }}/gradle-build.log" || {
+              grep -E "^e: |FAILURE:|> Task .* FAILED|\* What went wrong:|Caused by:" "${{ runner.temp }}/gradle-build.log" | head -n 40 | while IFS= read -r line; do
+                echo "::error::$line"
+              done
+              exit 1
+            }
             cp app/build/outputs/apk/single/debug/app-single-debug.apk "${{ runner.temp }}/android-apks/TikTokStreakBot-android.apk"
             cp app/build/outputs/apk/multi/debug/app-multi-debug.apk "${{ runner.temp }}/android-apks/TikTokStreakBot-multi-android.apk"
           fi

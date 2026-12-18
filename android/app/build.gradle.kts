@@ -47,13 +47,13 @@ android {
         create("single") {
             dimension = "edition"
             applicationId = "com.tiktokstreakbot"
-            buildConfigField("Boolean", "IS_MULTI_ACCOUNT", "false")
+            buildConfigField("boolean", "IS_MULTI_ACCOUNT", "false")
             buildConfigField("String", "ANDROID_ASSET_NAME", "\"TikTokStreakBot-android.apk\"")
         }
         create("multi") {
             dimension = "edition"
             applicationId = "com.tiktokstreakbot.multi"
-            buildConfigField("Boolean", "IS_MULTI_ACCOUNT", "true")
+            buildConfigField("boolean", "IS_MULTI_ACCOUNT", "true")
             buildConfigField("String", "ANDROID_ASSET_NAME", "\"TikTokStreakBot-multi-android.apk\"")
         }
     }

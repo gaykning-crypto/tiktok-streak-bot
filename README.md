@@ -27,7 +27,8 @@ Keep your TikTok DM streaks alive automatically — **100% locally** on **Window
 | Platform | Status | Download |
 | --- | --- | --- |
 | **Windows 10 / 11 (64-bit)** | Supported | `TikTokStreakBot-windows.zip` |
-| **Android 8.0+ (API 26+)** | Supported (Sideload APK) | `TikTokStreakBot-android.apk` |
+| **Android 8.0+ (Single Account)** | Supported (Sideload APK) | `TikTokStreakBot-android.apk` |
+| **Android 8.0+ (Multi-Account Master Terminal)** | Supported (Sideload APK — side-by-side) | `TikTokStreakBot-multi-android.apk` |
 | **iOS** | Not supported | iOS blocks unattended background WebViews and expires free sideloads every 7 days. |
 
 ---
@@ -44,8 +45,10 @@ Grab the latest builds from the **[Releases Page](https://github.com/gaykning-cr
 5. Open **`FRIENDS / TARGETS`** → check the friends/groups you want to keep streaks with → click **`TEST SEND`** on one friend or **`GROUP TEST (SELECTED)`** to verify delivery.
 6. *(Optional)* Open **`SCHEDULE & CONFIG`** to customize your daily run time, rollover reset time, auto-refresh cooldown, Windows startup, or auto-sleep after dispatch.
 
-### Android (Mobile APK)
-1. On your Android phone, download **`TikTokStreakBot-android.apk`** from the latest release.
+### Android (Mobile APKs — Single & Multi-Account Master Terminal)
+1. On your Android phone, download your preferred edition from the latest release (both can be installed side-by-side without conflict):
+   - **`TikTokStreakBot-android.apk`** — **Single Edition** (`TikTok Streak Bot`) for 1 TikTok account.
+   - **`TikTokStreakBot-multi-android.apk`** — **Multi Edition** (`TikTok Streak Bot Multi` / Master Terminal) for managing multiple TikTok accounts in permanently isolated Chromium profiles (zero repeated re-logins, sequential staggered dispatch with 15–32s anti-bot cooldowns).
 2. Open the downloaded `.apk` and allow **Install unknown apps** when prompted *(if Google Play Protect shows an "Unsafe app blocked" popup because the APK is sideloaded from GitHub, tap **More details → Install anyway**)*.
 3. Launch **TikTok Streak Bot** and tap the 3 setup buttons at the top so Android does not kill scheduled background runs while your screen is locked:
    - **Unrestricted Battery**
