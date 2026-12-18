@@ -61,7 +61,7 @@ jobs:
           APP_VERSION_NAME: ${{ steps.version.outputs.version_name }}
         run: |
           set -o pipefail
-          gradle testDebugUnitTest --stacktrace 2>&1 | tee "${{ runner.temp }}/gradle-test.log" || {
+          gradle testSingleDebugUnitTest testMultiDebugUnitTest --stacktrace 2>&1 | tee "${{ runner.temp }}/gradle-test.log" || {
             grep -E "^e: |FAILURE:|> Task .* FAILED|\* What went wrong:|Caused by:|AssertionError|Exception" "${{ runner.temp }}/gradle-test.log" | head -n 40 | while IFS= read -r line; do
               echo "::error::$line"
             done
