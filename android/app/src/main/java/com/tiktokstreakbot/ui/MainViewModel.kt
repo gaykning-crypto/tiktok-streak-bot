@@ -6,6 +6,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.tiktokstreakbot.BuildConfig
 import com.tiktokstreakbot.TikTokStreakApp
+import com.tiktokstreakbot.data.AccountSlot
 import com.tiktokstreakbot.data.AppConfig
 import com.tiktokstreakbot.data.AuthState
 import com.tiktokstreakbot.data.ConfigStore
@@ -30,6 +31,7 @@ import java.io.File
 import java.time.LocalDate
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
 sealed class UpdateUiState {
@@ -41,14 +43,36 @@ sealed class UpdateUiState {
     data class Error(val info: AppUpdateInfo?, val message: String) : UpdateUiState()
 }
 
+data class AccountUiSnapshot(
+    val slot: AccountSlot,
+    val authState: AuthState,
+    val config: AppConfig,
+    val selectedFriendsCount: Int,
+    val totalFriendsCount: Int,
+    val sentTodayCount: Int,
+    val unconfirmedTodayCount: Int
+)
+
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val app = application as TikTokStreakApp
 
+    val isMultiAccountEdition: Boolean = BuildConfig.IS_MULTI_ACCOUNT
     val config: StateFlow<AppConfig> = app.configStore.configFlow
     val logs: StateFlow<List<LogEntry>> = app.logStore.entries
     val authState: StateFlow<AuthState> = app.sessionStore.authState
-    val isRunning: StateFlow<Boolean> = app.coordinator.isRunning
+    val isRunning: StateFlow<Boolean> = if (BuildConfig.IS_MULTI_ACCOUNT) {
+        app.multiCoordinator.isRunning
+    } else {
+        app.coordinator.isRunning
+    }
+    val multiStatusBanner: StateFlow<String?> = app.multiCoordinator.statusBanner
+
+    private val _selectedAccountId = MutableStateFlow<String?>(null)
+    val selectedAccountId: StateFlow<String?> = _selectedAccountId.asStateFlow()
+
+    private val _accountSnapshots = MutableStateFlow<List<AccountUiSnapshot>>(emptyList())
+    val accountSnapshots: StateFlow<List<AccountUiSnapshot>> = _accountSnapshots.asStateFlow()
 
     private val _countdown = MutableStateFlow("")
     val countdown: StateFlow<String> = _countdown.asStateFlow()
@@ -69,14 +93,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val updateState: StateFlow<UpdateUiState> = _updateState.asStateFlow()
     private val updateCheckInFlight = AtomicBoolean(false)
     private val uiActive = MutableStateFlow(true)
+
     @Volatile
     private var lastAutoRefreshAttemptMs: Long = 0L
     @Volatile
     private var lastRefreshTriggerMs: Long = 0L
+    private val perAccountAutoRefreshMs = ConcurrentHashMap<String, Long>()
+    private val perAccountRefreshTriggerMs = ConcurrentHashMap<String, Long>()
 
     val appVersion: String = BuildConfig.VERSION_NAME
 
     init {
+        if (isMultiAccountEdition) {
+            refreshMultiSnapshots()
+        }
         startCountdownLoop()
         startAuthSyncLoop()
         checkForUpdates(manual = false)
@@ -92,11 +122,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 uiActive.first { it }
                 try {
                     val now = ZonedDateTime.now()
-                    _todayDate.value = now.toLocalDate().format(DateTimeFormatter.ISO_LOCAL_DATE)
+                    val today = now.toLocalDate().format(DateTimeFormatter.ISO_LOCAL_DATE)
+                    _todayDate.value = today
                     _countdown.value = RolloverCalculator.nextCountdownLabel(
                         app.configStore.getConfig(),
                         now
                     )
+                    if (isMultiAccountEdition) {
+                        refreshMultiSnapshots(today)
+                    }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
@@ -111,7 +145,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             while (true) {
                 uiActive.first { it }
                 try {
-                    app.sessionStore.refreshAuthState()
+                    if (isMultiAccountEdition) {
+                        for (slot in app.accountRegistry.getAccounts()) {
+                            app.getOrCreateAccountRuntime(slot).sessionStore.refreshAuthState()
+                        }
+                        refreshMultiSnapshots()
+                    } else {
+                        app.sessionStore.refreshAuthState()
+                    }
                     _statusPulse.value = true
                     delay(360L)
                 } catch (e: CancellationException) {
@@ -123,6 +164,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 delay(2640L)
             }
         }
+    }
+
+    fun refreshMultiSnapshots(todayOverride: String? = null) {
+        if (!isMultiAccountEdition) return
+        val today = todayOverride ?: _todayDate.value
+        val slots = app.accountRegistry.getAccounts()
+        val selected = _selectedAccountId.value
+        if (selected != null && slots.none { it.id == selected }) {
+            _selectedAccountId.value = null
+        }
+        val list = slots.map { slot ->
+            val rt = app.getOrCreateAccountRuntime(slot)
+            val cfg = rt.configStore.getConfig()
+            val enabledFriends = cfg.friends.values.filter { it.enabled }
+            val sent = enabledFriends.count { (it.lastSent ?: "").startsWith(today) }
+            val unconfirmed = enabledFriends.count {
+                !(it.lastSent ?: "").startsWith(today) && it.lastUncertainDate == today
+            }
+            AccountUiSnapshot(
+                slot = slot,
+                authState = rt.sessionStore.authState.value,
+                config = cfg,
+                selectedFriendsCount = enabledFriends.size,
+                totalFriendsCount = cfg.friends.size,
+                sentTodayCount = sent,
+                unconfirmedTodayCount = unconfirmed
+            )
+        }
+        _accountSnapshots.value = list
     }
 
     fun refreshPermissions() {
@@ -142,8 +212,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun refreshAuthNow() {
-        app.sessionStore.refreshAuthState()
+        if (isMultiAccountEdition) {
+            for (slot in app.accountRegistry.getAccounts()) {
+                app.getOrCreateAccountRuntime(slot).sessionStore.refreshAuthState()
+            }
+            refreshMultiSnapshots()
+        } else {
+            app.sessionStore.refreshAuthState()
+        }
     }
+
+    // ---- Single Edition Actions ----
 
     fun logout() {
         if (isRunning.value) return
@@ -165,6 +244,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun maybeAutoRefreshInbox() {
+        if (isMultiAccountEdition) return
         if (authState.value != AuthState.CONNECTED || isRunning.value) return
         val cfg = app.configStore.getConfig()
         if (!ConfigStore.isInboxSyncDue(cfg)) return
@@ -201,6 +281,177 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         DispatchForegroundService.startSendGroupTest(app)
     }
+
+    // ---- Multi-Account Master Terminal Actions ----
+
+    fun selectAccountView(accountId: String?) {
+        _selectedAccountId.value = accountId
+        clearSaveFeedback()
+        if (accountId != null) {
+            maybeAutoRefreshAccountInbox(accountId)
+        }
+    }
+
+    fun addAccount(label: String): AccountSlot {
+        val created = app.accountRegistry.addAccount(label)
+        app.getOrCreateAccountRuntime(created)
+        app.logStore.append("Added isolated account [${created.displayLabel}]. Tap LOGIN to connect TikTok.")
+        refreshMultiSnapshots()
+        return created
+    }
+
+    fun renameAccount(accountId: String, newLabel: String) {
+        val clean = newLabel.trim()
+        if (clean.isEmpty()) return
+        app.accountRegistry.renameAccount(accountId, clean)
+        refreshMultiSnapshots()
+    }
+
+    fun setAccountEnabled(accountId: String, enabled: Boolean) {
+        app.accountRegistry.setAccountEnabled(accountId, enabled)
+        val label = app.accountRegistry.getAccount(accountId)?.displayLabel ?: accountId
+        app.logStore.append("[$label] Account ${if (enabled) "enabled" else "paused"} in Master queue.")
+        refreshMultiSnapshots()
+    }
+
+    fun logoutAccount(accountId: String) {
+        if (isRunning.value) return
+        val rt = app.getAccountRuntimeById(accountId) ?: return
+        rt.sessionStore.clearSession()
+        app.logStore.append("[${rt.slot.displayLabel}] Disconnected isolated TikTok session.")
+        refreshMultiSnapshots()
+    }
+
+    fun deleteAccount(accountId: String) {
+        if (isRunning.value) return
+        if (_selectedAccountId.value == accountId) {
+            _selectedAccountId.value = null
+        }
+        app.deleteAccountCompletely(accountId)
+        refreshMultiSnapshots()
+    }
+
+    fun runAllAccounts() {
+        DispatchForegroundService.startForceDispatch(app, accountId = null)
+    }
+
+    fun runSingleAccount(accountId: String) {
+        DispatchForegroundService.startForceDispatch(app, accountId = accountId)
+    }
+
+    fun refreshAccountInbox(accountId: String) {
+        if (isRunning.value) return
+        val nowMs = System.currentTimeMillis()
+        val lastTrigger = perAccountRefreshTriggerMs[accountId] ?: 0L
+        if (nowMs - lastTrigger < REFRESH_DEBOUNCE_MS) return
+        perAccountRefreshTriggerMs[accountId] = nowMs
+        perAccountAutoRefreshMs[accountId] = nowMs
+        DispatchForegroundService.startRefreshInbox(app, accountId = accountId)
+    }
+
+    fun maybeAutoRefreshAccountInbox(accountId: String) {
+        if (isRunning.value) return
+        val rt = app.getAccountRuntimeById(accountId) ?: return
+        if (rt.sessionStore.refreshAuthState() != AuthState.CONNECTED) return
+        val globalHours = ConfigStore.normalizeAutoRefreshHours(
+            app.configStore.getConfig().schedule.inboxAutoRefreshHours
+        )
+        val acctCfg = rt.configStore.getConfig()
+        val effectiveCfg = acctCfg.copy(
+            schedule = acctCfg.schedule.copy(inboxAutoRefreshHours = globalHours)
+        )
+        if (!ConfigStore.isInboxSyncDue(effectiveCfg)) return
+        val nowMs = System.currentTimeMillis()
+        val lastAuto = perAccountAutoRefreshMs[accountId] ?: 0L
+        val lastTrigger = perAccountRefreshTriggerMs[accountId] ?: 0L
+        if (nowMs - lastAuto < AUTO_REFRESH_ATTEMPT_COOLDOWN_MS) return
+        if (nowMs - lastTrigger < REFRESH_DEBOUNCE_MS) return
+        perAccountRefreshTriggerMs[accountId] = nowMs
+        perAccountAutoRefreshMs[accountId] = nowMs
+        val reason = if (acctCfg.schedule.lastInboxSync.isNullOrBlank()) "first sync" else "last sync > ${globalHours}h ago"
+        app.logStore.append("[${rt.slot.displayLabel}] Auto-refreshing inbox ($reason)...")
+        DispatchForegroundService.startRefreshInbox(app, accountId = accountId)
+    }
+
+    fun toggleAccountFriend(accountId: String, userId: String, enabled: Boolean) {
+        val rt = app.getAccountRuntimeById(accountId) ?: return
+        rt.configStore.setFriendEnabled(userId, enabled)
+        refreshMultiSnapshots()
+    }
+
+    fun setAllAccountFriendsEnabled(accountId: String, enabled: Boolean) {
+        val rt = app.getAccountRuntimeById(accountId) ?: return
+        rt.configStore.setAllFriendsEnabled(enabled)
+        app.logStore.append("[${rt.slot.displayLabel}] ${if (enabled) "Selected all friends." else "Cleared friend selection."}")
+        refreshMultiSnapshots()
+    }
+
+    fun sendAccountTest(accountId: String, userId: String, name: String) {
+        val rt = app.getAccountRuntimeById(accountId) ?: return
+        val msg = rt.configStore.getConfig().messages.defaultText.ifBlank { "🔥" }
+        DispatchForegroundService.startSendTest(app, userId, name, msg, accountId = accountId)
+    }
+
+    fun sendAccountGroupTest(accountId: String) {
+        val rt = app.getAccountRuntimeById(accountId) ?: return
+        val count = rt.configStore.getConfig().friends.values.count { it.enabled }
+        if (count == 0) {
+            app.logStore.append("[${rt.slot.displayLabel}] [GROUP TEST] Select at least one friend first.")
+            return
+        }
+        DispatchForegroundService.startSendGroupTest(app, accountId = accountId)
+    }
+
+    fun saveGlobalScheduleOnly(
+        enabled: Boolean,
+        dailyTime: String,
+        rolloverTime: String,
+        autoSendOnBoot: Boolean,
+        inboxAutoRefreshHours: Int
+    ) {
+        val cleanDaily = dailyTime.trim()
+        val cleanRollover = rolloverTime.trim()
+        if (!ConfigStore.isValidTimeHHMM(cleanDaily)) {
+            _saveFeedback.value = "Invalid Daily Run Time (use 24h HH:MM, e.g. 23:00)"
+            return
+        }
+        if (!ConfigStore.isValidTimeHHMM(cleanRollover)) {
+            _saveFeedback.value = "Invalid Rollover Time (use 24h HH:MM, e.g. 00:00)"
+            return
+        }
+        val normalizedRefresh = ConfigStore.normalizeAutoRefreshHours(inboxAutoRefreshHours)
+        app.configStore.updateSchedule(
+            enabled = enabled,
+            time = cleanDaily,
+            rolloverTime = cleanRollover,
+            autoSendOnBoot = autoSendOnBoot,
+            inboxAutoRefreshHours = normalizedRefresh
+        )
+        app.alarmScheduler.rescheduleAll(app.configStore.getConfig())
+        val refreshText = if (normalizedRefresh == 0) "Off" else "${normalizedRefresh}h"
+        app.logStore.append("Saved Master schedule (Daily $cleanDaily, Reset $cleanRollover, Auto-Refresh $refreshText, enabled=$enabled).")
+        _saveFeedback.value = "Saved! Master alarms updated."
+    }
+
+    fun saveAccountMessages(
+        accountId: String,
+        mode: MessageMode,
+        defaultText: String,
+        poolText: String
+    ) {
+        val rt = app.getAccountRuntimeById(accountId) ?: return
+        val pool = poolText.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        rt.configStore.updateMessages(
+            mode = mode,
+            defaultText = defaultText,
+            customPool = pool
+        )
+        app.logStore.append("[${rt.slot.displayLabel}] Saved message settings (${mode.name}).")
+        _saveFeedback.value = "Saved messages for ${rt.slot.displayLabel}!"
+        refreshMultiSnapshots()
+    }
+
+    // ---- Shared Actions ----
 
     fun clearLogs() {
         app.logStore.clear()
@@ -265,7 +516,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             try {
                 val result = withContext(Dispatchers.IO) {
-                    UpdateChecker.checkForUpdateResult(currentVersion = appVersion)
+                    UpdateChecker.checkForUpdateResult(
+                        currentVersion = appVersion,
+                        expectedAssetName = BuildConfig.ANDROID_ASSET_NAME
+                    )
                 }
                 if (_updateState.value is UpdateUiState.Downloading) return@launch
                 when (result) {
@@ -319,8 +573,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _updateState.value = UpdateUiState.Downloading(info, 0)
         viewModelScope.launch {
             try {
-                app.logStore.append("Downloading TikTokStreakBot v${info.version}...")
-                val apkFile = File(app.cacheDir, "updates/TikTokStreakBot-update.apk")
+                app.logStore.append("Downloading update v${info.version}...")
+                val apkFile = File(app.cacheDir, "updates/${BuildConfig.ANDROID_ASSET_NAME}")
                 withContext(Dispatchers.IO) {
                     UpdateChecker.downloadApk(
                         url = info.downloadUrl,

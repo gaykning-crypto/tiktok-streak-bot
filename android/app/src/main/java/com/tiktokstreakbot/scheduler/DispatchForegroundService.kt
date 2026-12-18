@@ -9,6 +9,7 @@ import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import com.tiktokstreakbot.BuildConfig
 import com.tiktokstreakbot.TikTokStreakApp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -33,11 +34,16 @@ class DispatchForegroundService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val app = application as TikTokStreakApp
         val action = intent?.action ?: ACTION_DISPATCH_SCHEDULED
+        val accountId = intent?.getStringExtra(EXTRA_ACCOUNT_ID)?.trim()?.takeIf { it.isNotEmpty() }
         val statusText = when (action) {
             ACTION_REFRESH_INBOX -> "Syncing TikTok inbox..."
             ACTION_SEND_TEST -> "Sending test streak..."
             ACTION_SEND_GROUP_TEST -> "Sending group test streaks..."
-            else -> "Sending TikTok streaks..."
+            else -> if (BuildConfig.IS_MULTI_ACCOUNT && accountId == null) {
+                "Running Master Terminal streak queue..."
+            } else {
+                "Sending TikTok streaks..."
+            }
         }
 
         val notif = app.notificationHelper.buildRunningNotification(statusText)
@@ -49,12 +55,14 @@ class DispatchForegroundService : Service() {
         ServiceCompat.startForeground(this, NotificationHelper.NOTIF_ID_RUNNING, notif, fgType)
 
         // Acquire service WakeLock synchronously BEFORE releasing AlarmReceiver's handoff lock
-        // and before dispatching onto Dispatchers.IO so the CPU cannot sleep during handoff.
+        // and scale duration dynamically for multi-account staggered sequential queues.
+        val wakeLockDurationMs = (PER_ACCOUNT_WAKELOCK_MS * app.activeEnabledAccountCount().toLong())
+            .coerceIn(PER_ACCOUNT_WAKELOCK_MS, MAX_FLEET_WAKELOCK_MS)
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
         val wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "TikTokStreakBot:DispatchLock").apply {
             setReferenceCounted(false)
         }
-        runCatching { wakeLock.acquire(MAX_WAKELOCK_MS) }
+        runCatching { wakeLock.acquire(wakeLockDurationMs) }
         AlarmReceiver.releaseHandoffWakeLock()
 
         val taskToken = synchronized(stopLock) {
@@ -68,37 +76,10 @@ class DispatchForegroundService : Service() {
 
         serviceScope.launch {
             try {
-                when (action) {
-                    ACTION_DISPATCH_FORCE -> {
-                        app.coordinator.runDispatch(force = true, triggerSource = "manual")
-                    }
-                    ACTION_DISPATCH_SCHEDULED -> {
-                        app.coordinator.runDispatch(force = false, triggerSource = "scheduled")
-                    }
-                    ACTION_DISPATCH_ROLLOVER -> {
-                        app.coordinator.runDispatch(force = false, triggerSource = "rollover")
-                    }
-                    ACTION_DISPATCH_BOOT_CATCHUP -> {
-                        app.coordinator.runDispatch(force = false, triggerSource = "boot_catchup")
-                    }
-                    ACTION_DISPATCH_RETRY -> {
-                        val attempt = intent?.getIntExtra(EXTRA_RETRY_ATTEMPT, 1) ?: 1
-                        app.coordinator.runDispatch(force = false, triggerSource = "retry", retryAttempt = attempt)
-                    }
-                    ACTION_REFRESH_INBOX -> {
-                        app.coordinator.runRefreshInbox()
-                    }
-                    ACTION_SEND_TEST -> {
-                        val uid = intent?.getStringExtra(EXTRA_USER_ID).orEmpty()
-                        val name = intent?.getStringExtra(EXTRA_USER_NAME).orEmpty()
-                        val msg = intent?.getStringExtra(EXTRA_TEST_MESSAGE) ?: "🔥"
-                        if (uid.isNotBlank()) {
-                            app.coordinator.runSendTest(uid, name, msg)
-                        }
-                    }
-                    ACTION_SEND_GROUP_TEST -> {
-                        app.coordinator.runDispatch(force = true, triggerSource = "group_test")
-                    }
+                if (BuildConfig.IS_MULTI_ACCOUNT) {
+                    handleMultiAction(app, action, intent, accountId)
+                } else {
+                    handleSingleAction(app, action, intent)
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -117,6 +98,93 @@ class DispatchForegroundService : Service() {
             }
         }
         return START_NOT_STICKY
+    }
+
+    private suspend fun handleSingleAction(
+        app: TikTokStreakApp,
+        action: String,
+        intent: Intent?
+    ) {
+        when (action) {
+            ACTION_DISPATCH_FORCE -> {
+                app.coordinator.runDispatch(force = true, triggerSource = "manual")
+            }
+            ACTION_DISPATCH_SCHEDULED -> {
+                app.coordinator.runDispatch(force = false, triggerSource = "scheduled")
+            }
+            ACTION_DISPATCH_ROLLOVER -> {
+                app.coordinator.runDispatch(force = false, triggerSource = "rollover")
+            }
+            ACTION_DISPATCH_BOOT_CATCHUP -> {
+                app.coordinator.runDispatch(force = false, triggerSource = "boot_catchup")
+            }
+            ACTION_DISPATCH_RETRY -> {
+                val attempt = intent?.getIntExtra(EXTRA_RETRY_ATTEMPT, 1) ?: 1
+                app.coordinator.runDispatch(force = false, triggerSource = "retry", retryAttempt = attempt)
+            }
+            ACTION_REFRESH_INBOX -> {
+                app.coordinator.runRefreshInbox()
+            }
+            ACTION_SEND_TEST -> {
+                val uid = intent?.getStringExtra(EXTRA_USER_ID).orEmpty()
+                val name = intent?.getStringExtra(EXTRA_USER_NAME).orEmpty()
+                val msg = intent?.getStringExtra(EXTRA_TEST_MESSAGE) ?: "🔥"
+                if (uid.isNotBlank()) {
+                    app.coordinator.runSendTest(uid, name, msg)
+                }
+            }
+            ACTION_SEND_GROUP_TEST -> {
+                app.coordinator.runDispatch(force = true, triggerSource = "group_test")
+            }
+        }
+    }
+
+    private suspend fun handleMultiAction(
+        app: TikTokStreakApp,
+        action: String,
+        intent: Intent?,
+        accountId: String?
+    ) {
+        when (action) {
+            ACTION_DISPATCH_FORCE -> {
+                if (accountId != null) {
+                    app.multiCoordinator.runDispatchAccount(accountId = accountId, force = true, isGroupTest = false)
+                } else {
+                    app.multiCoordinator.runDispatchAll(force = true, triggerSource = "manual")
+                }
+            }
+            ACTION_DISPATCH_SCHEDULED -> {
+                app.multiCoordinator.runDispatchAll(force = false, triggerSource = "scheduled")
+            }
+            ACTION_DISPATCH_ROLLOVER -> {
+                app.multiCoordinator.runDispatchAll(force = false, triggerSource = "rollover")
+            }
+            ACTION_DISPATCH_BOOT_CATCHUP -> {
+                app.multiCoordinator.runDispatchAll(force = false, triggerSource = "boot_catchup")
+            }
+            ACTION_DISPATCH_RETRY -> {
+                val attempt = intent?.getIntExtra(EXTRA_RETRY_ATTEMPT, 1) ?: 1
+                app.multiCoordinator.runDispatchAll(force = false, triggerSource = "retry", retryAttempt = attempt)
+            }
+            ACTION_REFRESH_INBOX -> {
+                if (accountId != null) {
+                    app.multiCoordinator.runRefreshInbox(accountId)
+                }
+            }
+            ACTION_SEND_TEST -> {
+                val uid = intent?.getStringExtra(EXTRA_USER_ID).orEmpty()
+                val name = intent?.getStringExtra(EXTRA_USER_NAME).orEmpty()
+                val msg = intent?.getStringExtra(EXTRA_TEST_MESSAGE) ?: "🔥"
+                if (accountId != null && uid.isNotBlank()) {
+                    app.multiCoordinator.runSendTest(accountId, uid, name, msg)
+                }
+            }
+            ACTION_SEND_GROUP_TEST -> {
+                if (accountId != null) {
+                    app.multiCoordinator.runDispatchAccount(accountId = accountId, force = true, isGroupTest = true)
+                }
+            }
+        }
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {
@@ -172,11 +240,13 @@ class DispatchForegroundService : Service() {
         const val ACTION_SEND_GROUP_TEST = "com.tiktokstreakbot.ACTION_SEND_GROUP_TEST"
 
         const val EXTRA_RETRY_ATTEMPT = "extra_retry_attempt"
+        const val EXTRA_ACCOUNT_ID = "extra_account_id"
         const val EXTRA_USER_ID = "extra_user_id"
         const val EXTRA_USER_NAME = "extra_user_name"
         const val EXTRA_TEST_MESSAGE = "extra_test_message"
 
-        private const val MAX_WAKELOCK_MS = 6 * 60 * 1000L
+        private const val PER_ACCOUNT_WAKELOCK_MS = 6 * 60 * 1000L
+        private const val MAX_FLEET_WAKELOCK_MS = 30 * 60 * 1000L
 
         private fun startServiceSafely(context: Context, intent: Intent) {
             runCatching {
@@ -187,23 +257,32 @@ class DispatchForegroundService : Service() {
             }
         }
 
-        fun startForceDispatch(context: Context) {
-            startServiceSafely(
-                context,
-                Intent(context, DispatchForegroundService::class.java).setAction(ACTION_DISPATCH_FORCE)
-            )
+        fun startForceDispatch(context: Context, accountId: String? = null) {
+            val intent = Intent(context, DispatchForegroundService::class.java).apply {
+                action = ACTION_DISPATCH_FORCE
+                accountId?.let { putExtra(EXTRA_ACCOUNT_ID, it) }
+            }
+            startServiceSafely(context, intent)
         }
 
-        fun startRefreshInbox(context: Context) {
-            startServiceSafely(
-                context,
-                Intent(context, DispatchForegroundService::class.java).setAction(ACTION_REFRESH_INBOX)
-            )
+        fun startRefreshInbox(context: Context, accountId: String? = null) {
+            val intent = Intent(context, DispatchForegroundService::class.java).apply {
+                action = ACTION_REFRESH_INBOX
+                accountId?.let { putExtra(EXTRA_ACCOUNT_ID, it) }
+            }
+            startServiceSafely(context, intent)
         }
 
-        fun startSendTest(context: Context, userId: String, name: String, message: String) {
+        fun startSendTest(
+            context: Context,
+            userId: String,
+            name: String,
+            message: String,
+            accountId: String? = null
+        ) {
             val intent = Intent(context, DispatchForegroundService::class.java).apply {
                 action = ACTION_SEND_TEST
+                accountId?.let { putExtra(EXTRA_ACCOUNT_ID, it) }
                 putExtra(EXTRA_USER_ID, userId)
                 putExtra(EXTRA_USER_NAME, name)
                 putExtra(EXTRA_TEST_MESSAGE, message)
@@ -211,11 +290,12 @@ class DispatchForegroundService : Service() {
             startServiceSafely(context, intent)
         }
 
-        fun startSendGroupTest(context: Context) {
-            startServiceSafely(
-                context,
-                Intent(context, DispatchForegroundService::class.java).setAction(ACTION_SEND_GROUP_TEST)
-            )
+        fun startSendGroupTest(context: Context, accountId: String? = null) {
+            val intent = Intent(context, DispatchForegroundService::class.java).apply {
+                action = ACTION_SEND_GROUP_TEST
+                accountId?.let { putExtra(EXTRA_ACCOUNT_ID, it) }
+            }
+            startServiceSafely(context, intent)
         }
     }
 }

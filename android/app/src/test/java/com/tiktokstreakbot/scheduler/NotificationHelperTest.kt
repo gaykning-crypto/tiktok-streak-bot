@@ -124,4 +124,44 @@ class NotificationHelperTest {
         assertEquals("✓ 2 sent  |  ✗ 1 failed", content.shortText)
         assertEquals("✓ Sent (2)\n✗ Failed (1)", content.bigText)
     }
+
+    @Test
+    fun formatsMultiAccountFleetSummaryWithPerAccountBreakdowns() {
+        val allOk = NotificationHelper.formatMultiDispatchSummary(
+            listOf(
+                AccountDispatchReport(
+                    accountLabel = "Main",
+                    result = DispatchResult(sentCount = 2, sentNames = listOf("Sillaphat", "PurinS."))
+                ),
+                AccountDispatchReport(
+                    accountLabel = "Alt",
+                    result = DispatchResult(sentCount = 1, sentNames = listOf("Carol"))
+                )
+            )
+        )
+        assertEquals("✓ Streaks Sent (3/3 · 2 accts)", allOk.title)
+        assertEquals("[Main] ✓2  |  [Alt] ✓1", allOk.shortText)
+        assertTrue(allOk.bigText.contains("[Main] ✓ Sent (2): Sillaphat, PurinS."))
+        assertTrue(allOk.bigText.contains("[Alt] ✓ Sent (1): Carol"))
+
+        val mixed = NotificationHelper.formatMultiDispatchSummary(
+            listOf(
+                AccountDispatchReport(
+                    accountLabel = "Main",
+                    result = DispatchResult(sentCount = 1, sentNames = listOf("Sillaphat"))
+                ),
+                AccountDispatchReport(
+                    accountLabel = "Alt",
+                    result = DispatchResult(
+                        failedCount = 1,
+                        uncertainSendCount = 1,
+                        uncertainNames = listOf("PurinS.")
+                    )
+                )
+            )
+        )
+        assertEquals("Master: 1 Sent · 1 Unconfirmed (2 accts)", mixed.title)
+        assertEquals("[Main] ✓1  |  [Alt] ?1", mixed.shortText)
+        assertTrue(mixed.bigText.contains("[Alt] ? Unconfirmed (1): PurinS."))
+    }
 }

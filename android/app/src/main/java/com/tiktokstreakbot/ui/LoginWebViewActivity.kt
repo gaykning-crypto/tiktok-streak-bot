@@ -2,6 +2,7 @@ package com.tiktokstreakbot.ui
 
 import android.annotation.SuppressLint
 import android.app.AlertDialog
+import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
 import android.os.Message
@@ -12,7 +13,6 @@ import android.webkit.CookieManager
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
-import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
@@ -28,6 +28,9 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.lifecycleScope
 import com.tiktokstreakbot.TikTokStreakApp
 import com.tiktokstreakbot.data.AuthState
+import com.tiktokstreakbot.data.MultiProfileUnsupportedException
+import com.tiktokstreakbot.data.SessionStore
+import com.tiktokstreakbot.data.WebViewProfileSupport
 import com.tiktokstreakbot.engine.DomScriptParser
 import com.tiktokstreakbot.engine.TikTokDomScripts
 import kotlinx.coroutines.delay
@@ -37,8 +40,12 @@ import kotlinx.coroutines.launch
 class LoginWebViewActivity : ComponentActivity() {
 
     private var webView: WebView? = null
+    private var profileCookieManager: CookieManager? = null
     private var popupDialog: AlertDialog? = null
     private var loginCompleted = false
+    private var activeAccountId: String? = null
+    private var activeProfileName: String? = null
+    private var activeAccountLabel: String? = null
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -47,6 +54,10 @@ class LoginWebViewActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
         )
         super.onCreate(savedInstanceState)
+
+        activeAccountId = intent.getStringExtra(EXTRA_ACCOUNT_ID)?.trim()?.takeIf { it.isNotEmpty() }
+        activeProfileName = intent.getStringExtra(EXTRA_PROFILE_NAME)?.trim()?.takeIf { it.isNotEmpty() }
+        activeAccountLabel = intent.getStringExtra(EXTRA_ACCOUNT_LABEL)?.trim()?.takeIf { it.isNotEmpty() }
 
         onBackPressedDispatcher.addCallback(
             this,
@@ -62,6 +73,25 @@ class LoginWebViewActivity : ComponentActivity() {
                 }
             }
         )
+
+        val app = application as TikTokStreakApp
+        if (!activeProfileName.isNullOrBlank() && !WebViewProfileSupport.isMultiProfileSupported()) {
+            val msg = "Please update 'Android System WebView' in Google Play to enable isolated Multi-Account sessions."
+            app.logStore.append("✗ $msg")
+            AlertDialog.Builder(this)
+                .setTitle("Update Android System WebView")
+                .setMessage(msg)
+                .setPositiveButton("OK") { _, _ ->
+                    setResult(RESULT_CANCELED)
+                    finish()
+                }
+                .setOnCancelListener {
+                    setResult(RESULT_CANCELED)
+                    finish()
+                }
+                .show()
+            return
+        }
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -86,8 +116,14 @@ class LoginWebViewActivity : ComponentActivity() {
             gravity = Gravity.CENTER_VERTICAL
         }
 
+        val headerTitle = if (!activeAccountLabel.isNullOrBlank()) {
+            "LOGIN: ${activeAccountLabel!!.uppercase()}"
+        } else {
+            "LOGIN TO TIKTOK"
+        }
+
         val title = TextView(this).apply {
-            text = "LOGIN TO TIKTOK"
+            text = headerTitle
             setTextColor(Color.WHITE)
             textSize = 14f
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
@@ -106,45 +142,55 @@ class LoginWebViewActivity : ComponentActivity() {
         topBar.addView(title)
         topBar.addView(cancelBtn)
 
-        val wv = WebView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                0,
-                1f
-            )
-            configureLoginWebView(this)
+        val wv = WebView(this)
+        val cm = try {
+            // Apply isolated Chromium profile BEFORE touching WebView settings or navigation
+            WebViewProfileSupport.applyProfileIfConfigured(wv, activeProfileName)
+        } catch (e: MultiProfileUnsupportedException) {
+            runCatching { wv.destroy() }
+            app.logStore.append("✗ ${e.message}")
+            setResult(RESULT_CANCELED)
+            finish()
+            return
         }
+        profileCookieManager = cm
+
+        wv.layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            0,
+            1f
+        )
+        configureLoginWebView(wv, cm)
         webView = wv
 
         root.addView(topBar)
         root.addView(wv)
         setContentView(root)
 
-        val app = application as TikTokStreakApp
+        val targetSessionStore = app.resolveSessionStore(activeAccountId)
         val shouldClearCookies = intent.getBooleanExtra(EXTRA_CLEAR_COOKIES, false) ||
-            app.sessionStore.authState.value == AuthState.SESSION_EXPIRED
+            targetSessionStore.authState.value == AuthState.SESSION_EXPIRED
 
         if (shouldClearCookies) {
-            runCatching { WebStorage.getInstance().deleteAllData() }
+            runCatching { WebViewProfileSupport.getWebStorageOrNull(activeProfileName)?.deleteAllData() }
             val cleared = runCatching {
-                val cm = CookieManager.getInstance()
                 cm.removeAllCookies {
                     runCatching { cm.flush() }
                     wv.post {
                         if (!isFinishing && !isDestroyed) {
                             wv.loadUrl(TikTokDomScripts.TIKTOK_MESSAGES_URL)
-                            startLoginPolling(wv)
+                            startLoginPolling(wv, targetSessionStore, cm)
                         }
                     }
                 }
             }.isSuccess
             if (!cleared) {
                 wv.loadUrl(TikTokDomScripts.TIKTOK_MESSAGES_URL)
-                startLoginPolling(wv)
+                startLoginPolling(wv, targetSessionStore, cm)
             }
         } else {
             wv.loadUrl(TikTokDomScripts.TIKTOK_MESSAGES_URL)
-            startLoginPolling(wv)
+            startLoginPolling(wv, targetSessionStore, cm)
         }
     }
 
@@ -180,7 +226,7 @@ class LoginWebViewActivity : ComponentActivity() {
     }
 
     @SuppressLint("SetJavaScriptEnabled")
-    private fun configureLoginWebView(target: WebView) {
+    private fun configureLoginWebView(target: WebView, cm: CookieManager) {
         target.settings.javaScriptEnabled = true
         target.settings.domStorageEnabled = true
         target.settings.databaseEnabled = true
@@ -193,7 +239,6 @@ class LoginWebViewActivity : ComponentActivity() {
         target.settings.javaScriptCanOpenWindowsAutomatically = true
         target.settings.setSupportMultipleWindows(true)
 
-        val cm = CookieManager.getInstance()
         cm.setAcceptCookie(true)
         cm.setAcceptThirdPartyCookies(target, true)
 
@@ -216,7 +261,14 @@ class LoginWebViewActivity : ComponentActivity() {
                         popupHeight
                     )
                 }
-                val popup = WebView(this@LoginWebViewActivity).apply {
+                val popup = WebView(this@LoginWebViewActivity)
+                val popupCm = try {
+                    WebViewProfileSupport.applyProfileIfConfigured(popup, activeProfileName)
+                } catch (_: Throwable) {
+                    runCatching { popup.destroy() }
+                    return false
+                }
+                popup.apply {
                     layoutParams = FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         popupHeight
@@ -233,8 +285,8 @@ class LoginWebViewActivity : ComponentActivity() {
                     settings.userAgentString = TikTokDomScripts.DESKTOP_USER_AGENT
                     isFocusable = true
                     isFocusableInTouchMode = true
-                    cm.setAcceptCookie(true)
-                    cm.setAcceptThirdPartyCookies(this, true)
+                    popupCm.setAcceptCookie(true)
+                    popupCm.setAcceptThirdPartyCookies(this, true)
                     webViewClient = createSafeLoginWebViewClient()
                     webChromeClient = object : WebChromeClient() {
                         override fun onCloseWindow(window: WebView?) {
@@ -274,7 +326,11 @@ class LoginWebViewActivity : ComponentActivity() {
         }
     }
 
-    private fun startLoginPolling(wv: WebView) {
+    private fun startLoginPolling(
+        wv: WebView,
+        targetSessionStore: SessionStore,
+        cm: CookieManager
+    ) {
         val app = application as TikTokStreakApp
         lifecycleScope.launch {
             while (isActive && !loginCompleted) {
@@ -283,14 +339,23 @@ class LoginWebViewActivity : ComponentActivity() {
                 wv.evaluateJavascript(TikTokDomScripts.SCRIPT_CHECK_LOGIN_STATE) { raw ->
                     if (loginCompleted || isFinishing || isDestroyed) return@evaluateJavascript
                     val check = DomScriptParser.parseLoginCheck(raw)
-                    if (check.hasPositiveSignal && app.sessionStore.hasValidSessionCookie()) {
+                    if (check.hasPositiveSignal && targetSessionStore.hasValidSessionCookie()) {
                         loginCompleted = true
-                        popupDialog?.dismiss()
-                        runCatching { CookieManager.getInstance().flush() }
-                        app.sessionStore.markAuthenticated()
-                        app.logStore.append("✓ TikTok login successful! Syncing inbox...")
-                        setResult(RESULT_OK)
-                        finish()
+                        wv.evaluateJavascript(TikTokDomScripts.SCRIPT_DETECT_SELF_HANDLE) { handleRaw ->
+                            val detectedHandle = DomScriptParser.parseSelfHandle(handleRaw)
+                            popupDialog?.dismiss()
+                            runCatching { cm.flush() }
+                            targetSessionStore.markAuthenticated()
+                            app.onAccountLoginCompleted(activeAccountId, activeAccountLabel, detectedHandle)
+                            val resultData = Intent().apply {
+                                activeAccountId?.let { putExtra(EXTRA_ACCOUNT_ID, it) }
+                                detectedHandle?.let { putExtra(EXTRA_DETECTED_HANDLE, it) }
+                            }
+                            setResult(RESULT_OK, resultData)
+                            if (!isFinishing && !isDestroyed) {
+                                finish()
+                            }
+                        }
                     }
                 }
             }
@@ -311,7 +376,7 @@ class LoginWebViewActivity : ComponentActivity() {
         popupDialog?.dismiss()
         popupDialog = null
         webView?.let { wv ->
-            runCatching { CookieManager.getInstance().flush() }
+            runCatching { profileCookieManager?.flush() }
             runCatching { wv.webViewClient = createCrashSafeIdleClient() }
             runCatching { wv.webChromeClient = null }
             runCatching { wv.stopLoading() }
@@ -319,10 +384,15 @@ class LoginWebViewActivity : ComponentActivity() {
             runCatching { wv.destroy() }
         }
         webView = null
+        profileCookieManager = null
         super.onDestroy()
     }
 
     companion object {
         const val EXTRA_CLEAR_COOKIES = "clear_cookies"
+        const val EXTRA_ACCOUNT_ID = "extra_account_id"
+        const val EXTRA_PROFILE_NAME = "extra_profile_name"
+        const val EXTRA_ACCOUNT_LABEL = "extra_account_label"
+        const val EXTRA_DETECTED_HANDLE = "extra_detected_handle"
     }
 }

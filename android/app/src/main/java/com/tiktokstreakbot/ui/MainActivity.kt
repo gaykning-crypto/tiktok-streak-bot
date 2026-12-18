@@ -77,7 +77,11 @@ class MainActivity : ComponentActivity() {
                         .safeDrawingPadding(),
                     color = MonoColors.BgDark
                 ) {
-                    MainScreen(viewModel)
+                    if (viewModel.isMultiAccountEdition) {
+                        MasterTerminalScreen(viewModel)
+                    } else {
+                        MainScreen(viewModel)
+                    }
                 }
             }
         }

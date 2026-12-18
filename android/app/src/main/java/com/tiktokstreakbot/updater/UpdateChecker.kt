@@ -25,6 +25,7 @@ object UpdateChecker {
     const val GITHUB_REPO = "gaykning-crypto/tiktok-streak-bot"
     const val RELEASES_API_URL = "https://api.github.com/repos/$GITHUB_REPO/releases/latest"
     const val ANDROID_ASSET_NAME = "TikTokStreakBot-android.apk"
+    const val ANDROID_MULTI_ASSET_NAME = "TikTokStreakBot-multi-android.apk"
     private const val MAX_REDIRECTS = 5
 
     private val TRUSTED_ASSET_HOSTS = setOf(
@@ -88,7 +89,11 @@ object UpdateChecker {
         return false
     }
 
-    fun parseLatestReleaseJson(jsonText: String, currentVersion: String): AppUpdateInfo? {
+    fun parseLatestReleaseJson(
+        jsonText: String,
+        currentVersion: String,
+        expectedAssetName: String = ANDROID_ASSET_NAME
+    ): AppUpdateInfo? {
         val root = runCatching { JSONObject(jsonText) }.getOrNull() ?: return null
         if (root.optBoolean("draft", false) || root.optBoolean("prerelease", false)) {
             return null
@@ -107,12 +112,13 @@ object UpdateChecker {
         }
 
         val assets = root.optJSONArray("assets") ?: return null
+        val targetAsset = expectedAssetName.trim().ifEmpty { ANDROID_ASSET_NAME }
         var apkUrl: String? = null
         for (i in 0 until assets.length()) {
             val asset = assets.optJSONObject(i) ?: continue
             val name = asset.safeString("name").trim()
             val dl = asset.safeString("browser_download_url").trim()
-            if (name.equals(ANDROID_ASSET_NAME, ignoreCase = true) && isTrustedDownloadUrl(dl)) {
+            if (name.equals(targetAsset, ignoreCase = true) && isTrustedDownloadUrl(dl)) {
                 apkUrl = dl
                 break
             }
@@ -127,11 +133,19 @@ object UpdateChecker {
         )
     }
 
-    fun checkForUpdate(currentVersion: String, timeoutMs: Int = 8_000): AppUpdateInfo? {
-        return (checkForUpdateResult(currentVersion, timeoutMs) as? UpdateCheckResult.Available)?.info
+    fun checkForUpdate(
+        currentVersion: String,
+        timeoutMs: Int = 8_000,
+        expectedAssetName: String = ANDROID_ASSET_NAME
+    ): AppUpdateInfo? {
+        return (checkForUpdateResult(currentVersion, timeoutMs, expectedAssetName) as? UpdateCheckResult.Available)?.info
     }
 
-    fun checkForUpdateResult(currentVersion: String, timeoutMs: Int = 8_000): UpdateCheckResult {
+    fun checkForUpdateResult(
+        currentVersion: String,
+        timeoutMs: Int = 8_000,
+        expectedAssetName: String = ANDROID_ASSET_NAME
+    ): UpdateCheckResult {
         return try {
             val conn = (URL(RELEASES_API_URL).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
@@ -149,7 +163,7 @@ object UpdateChecker {
                 if (runCatching { JSONObject(body) }.isFailure) {
                     return UpdateCheckResult.Error("Invalid response from GitHub Releases")
                 }
-                val found = parseLatestReleaseJson(body, currentVersion)
+                val found = parseLatestReleaseJson(body, currentVersion, expectedAssetName)
                 if (found != null) UpdateCheckResult.Available(found) else UpdateCheckResult.UpToDate
             } finally {
                 conn.disconnect()

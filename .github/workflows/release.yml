@@ -95,7 +95,7 @@ jobs:
             echo "has_keystore=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Build Android APK
+      - name: Build Android APKs (Single + Multi)
         env:
           APP_VERSION_NAME: ${{ steps.version.outputs.version_name }}
           ANDROID_KEYSTORE_PATH: ${{ steps.keystore.outputs.keystore_path }}
@@ -103,19 +103,24 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
+          mkdir -p "${{ runner.temp }}/android-apks"
           if [ "${{ steps.keystore.outputs.has_keystore }}" = "true" ]; then
-            gradle assembleRelease --stacktrace
-            cp app/build/outputs/apk/release/app-release.apk "${{ runner.temp }}/TikTokStreakBot-android.apk"
+            gradle assembleSingleRelease assembleMultiRelease --stacktrace
+            cp app/build/outputs/apk/single/release/app-single-release.apk "${{ runner.temp }}/android-apks/TikTokStreakBot-android.apk"
+            cp app/build/outputs/apk/multi/release/app-multi-release.apk "${{ runner.temp }}/android-apks/TikTokStreakBot-multi-android.apk"
           else
-            gradle assembleDebug --stacktrace
-            cp app/build/outputs/apk/debug/app-debug.apk "${{ runner.temp }}/TikTokStreakBot-android.apk"
+            gradle assembleSingleDebug assembleMultiDebug --stacktrace
+            cp app/build/outputs/apk/single/debug/app-single-debug.apk "${{ runner.temp }}/android-apks/TikTokStreakBot-android.apk"
+            cp app/build/outputs/apk/multi/debug/app-multi-debug.apk "${{ runner.temp }}/android-apks/TikTokStreakBot-multi-android.apk"
           fi
 
-      - name: Upload Android APK artifact
+      - name: Upload Android APK artifacts
         uses: actions/upload-artifact@v4
         with:
           name: TikTokStreakBot-android
-          path: ${{ runner.temp }}/TikTokStreakBot-android.apk
+          path: |
+            ${{ runner.temp }}/android-apks/TikTokStreakBot-android.apk
+            ${{ runner.temp }}/android-apks/TikTokStreakBot-multi-android.apk
           if-no-files-found: error
 
   build-windows:
@@ -207,4 +212,5 @@ jobs:
           generate_release_notes: true
           files: |
             release-assets/TikTokStreakBot-android.apk
+            release-assets/TikTokStreakBot-multi-android.apk
             release-assets/TikTokStreakBot-windows.zip

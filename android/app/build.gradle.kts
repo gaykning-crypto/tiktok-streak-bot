@@ -19,11 +19,11 @@ android {
     namespace = "com.tiktokstreakbot"
     compileSdk = 35
 
-    val rawVersionName = (System.getenv("APP_VERSION_NAME") ?: "1.5.0")
+    val rawVersionName = (System.getenv("APP_VERSION_NAME") ?: "1.6.0")
         .trim()
         .removePrefix("v")
         .removePrefix("V")
-        .ifEmpty { "1.5.0" }
+        .ifEmpty { "1.6.0" }
     val versionParts = rawVersionName.substringBefore("-").split(".").mapNotNull { it.toIntOrNull() }
     val computedVersionCode = if (versionParts.isNotEmpty()) {
         val major = versionParts.getOrElse(0) { 1 }
@@ -31,7 +31,7 @@ android {
         val patch = versionParts.getOrElse(2) { 0 }
         (major * 10000 + minor * 100 + patch).coerceAtLeast(1)
     } else {
-        10500
+        10600
     }
 
     defaultConfig {
@@ -40,6 +40,22 @@ android {
         targetSdk = 35
         versionCode = computedVersionCode
         versionName = rawVersionName
+    }
+
+    flavorDimensions += "edition"
+    productFlavors {
+        create("single") {
+            dimension = "edition"
+            applicationId = "com.tiktokstreakbot"
+            buildConfigField("Boolean", "IS_MULTI_ACCOUNT", "false")
+            buildConfigField("String", "ANDROID_ASSET_NAME", "\"TikTokStreakBot-android.apk\"")
+        }
+        create("multi") {
+            dimension = "edition"
+            applicationId = "com.tiktokstreakbot.multi"
+            buildConfigField("Boolean", "IS_MULTI_ACCOUNT", "true")
+            buildConfigField("String", "ANDROID_ASSET_NAME", "\"TikTokStreakBot-multi-android.apk\"")
+        }
     }
 
     signingConfigs {
@@ -88,11 +104,9 @@ android {
 
 gradle.taskGraph.whenReady {
     val wantsReleaseBuild = allTasks.any { task ->
-        val name = task.name
-        name == "assembleRelease" ||
-            name == "bundleRelease" ||
-            name == "packageRelease" ||
-            name == "signReleaseBundle"
+        val lower = task.name.lowercase()
+        (lower.startsWith("assemble") || lower.startsWith("bundle") || lower.startsWith("package") || lower.startsWith("sign")) &&
+            lower.endsWith("release")
     }
     if (wantsReleaseBuild && !hasReleaseSigning && !allowDebugReleaseSigning) {
         throw org.gradle.api.GradleException(
@@ -113,6 +127,7 @@ dependencies {
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-graphics")
     implementation("androidx.compose.material3:material3")
+    implementation("androidx.webkit:webkit:1.12.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 
     testImplementation("junit:junit:4.13.2")

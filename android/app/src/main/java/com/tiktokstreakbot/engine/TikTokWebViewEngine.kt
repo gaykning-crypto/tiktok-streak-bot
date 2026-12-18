@@ -19,7 +19,9 @@ import com.tiktokstreakbot.data.DispatchResult
 import com.tiktokstreakbot.data.FetchResult
 import com.tiktokstreakbot.data.FriendTarget
 import com.tiktokstreakbot.data.MessageMode
+import com.tiktokstreakbot.data.MultiProfileUnsupportedException
 import com.tiktokstreakbot.data.SessionStateProvider
+import com.tiktokstreakbot.data.WebViewProfileSupport
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
@@ -47,7 +49,9 @@ interface StreakEngine {
 class TikTokWebViewEngine(
     private val appContext: Context,
     private val configStore: ConfigStore,
-    private val sessionStore: SessionStateProvider
+    private val sessionStore: SessionStateProvider,
+    private val profileName: String? = null,
+    private val onSelfHandleDetected: ((String) -> Unit)? = null
 ) : StreakEngine {
 
     private enum class PageAuthState {
@@ -58,6 +62,7 @@ class TikTokWebViewEngine(
 
     private class WebViewSession(
         val webView: WebView,
+        val cookieManager: CookieManager,
         val rendererCrashed: AtomicBoolean = AtomicBoolean(false)
     )
 
@@ -160,6 +165,9 @@ class TikTokWebViewEngine(
                 }
                 FetchResult.Success(list)
             }
+        } catch (e: MultiProfileUnsupportedException) {
+            onLog("✗ ${e.message}")
+            FetchResult.Error(e.message ?: "Multi-Profile unsupported")
         } catch (_: TimeoutCancellationException) {
             onLog("✗ Inbox sync timed out after 180s.")
             FetchResult.Error("Timed out after 180s")
@@ -411,6 +419,9 @@ class TikTokWebViewEngine(
             }
             onLog("${logPrefix}✗ Streak dispatch timed out after ${timeoutMs / 1000L}s.")
             summarizeRecords(networkError = true)
+        } catch (e: MultiProfileUnsupportedException) {
+            onLog("${logPrefix}✗ ${e.message}")
+            DispatchResult(failedCount = pending.size, failedNames = pending.map { it.name })
         }
     }
 
@@ -647,6 +658,9 @@ class TikTokWebViewEngine(
                 uncertain = activeSendTriggered
             )
             onLog("[TEST] ✗ Test message timed out after 180s.")
+            false
+        } catch (e: MultiProfileUnsupportedException) {
+            onLog("[TEST] ✗ ${e.message}")
             false
         }
     }
@@ -1174,6 +1188,14 @@ class TikTokWebViewEngine(
 
         if (listReady || recheck.hasPositiveSignal) {
             sessionStore.markAuthenticated()
+            if (onSelfHandleDetected != null && !session.rendererCrashed.get()) {
+                val detected = DomScriptParser.parseSelfHandle(
+                    evalJs(session, TikTokDomScripts.SCRIPT_DETECT_SELF_HANDLE)
+                )
+                if (!detected.isNullOrBlank()) {
+                    onSelfHandleDetected.invoke(detected)
+                }
+            }
             return PageAuthState.READY
         }
         return PageAuthState.LOAD_FAILED
@@ -1307,7 +1329,15 @@ class TikTokWebViewEngine(
     ): T {
         val crashedFlag = AtomicBoolean(false)
         val session = withContext(Dispatchers.Main) {
-            val wv = WebView(appContext).apply {
+            val wv = WebView(appContext)
+            // Apply isolated Chromium profile BEFORE touching WebView settings or navigation
+            val cm = try {
+                WebViewProfileSupport.applyProfileIfConfigured(wv, profileName)
+            } catch (t: Throwable) {
+                runCatching { wv.destroy() }
+                throw t
+            }
+            wv.apply {
                 isFocusable = true
                 isFocusableInTouchMode = true
                 settings.javaScriptEnabled = true
@@ -1318,7 +1348,6 @@ class TikTokWebViewEngine(
                 settings.userAgentString = TikTokDomScripts.DESKTOP_USER_AGENT
                 settings.cacheMode = WebSettings.LOAD_DEFAULT
                 webViewClient = createCrashSafeIdleClient(crashedFlag)
-                val cm = CookieManager.getInstance()
                 cm.setAcceptCookie(true)
                 cm.setAcceptThirdPartyCookies(this, true)
                 val widthSpec = View.MeasureSpec.makeMeasureSpec(1280, View.MeasureSpec.EXACTLY)
@@ -1329,7 +1358,7 @@ class TikTokWebViewEngine(
                 resumeTimers()
                 requestFocus()
             }
-            WebViewSession(wv, crashedFlag)
+            WebViewSession(wv, cm, crashedFlag)
         }
         return try {
             withTimeout(timeoutMs) {
@@ -1337,7 +1366,7 @@ class TikTokWebViewEngine(
             }
         } finally {
             withContext(Dispatchers.Main + NonCancellable) {
-                runCatching { CookieManager.getInstance().flush() }
+                runCatching { session.cookieManager.flush() }
                 if (!session.rendererCrashed.get()) {
                     runCatching { session.webView.webViewClient = createCrashSafeIdleClient(session.rendererCrashed) }
                     runCatching { session.webView.stopLoading() }

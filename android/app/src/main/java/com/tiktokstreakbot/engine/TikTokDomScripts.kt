@@ -156,6 +156,28 @@ object TikTokDomScripts {
         })();
     """.trimIndent()
 
+    val SCRIPT_DETECT_SELF_HANDLE = """
+        (function() {
+            var sels = [
+                "header a[href*='/@']",
+                "a[data-e2e='nav-profile'][href*='/@']",
+                "[data-e2e='profile-icon'] a[href*='/@']",
+                "nav a[href*='/@']"
+            ];
+            for (var s = 0; s < sels.length; s++) {
+                var links = document.querySelectorAll(sels[s]);
+                for (var i = 0; i < links.length; i++) {
+                    var href = links[i].getAttribute('href') || '';
+                    var m = href.match(/\/@([A-Za-z0-9._-]{2,32})/);
+                    if (m && m[1]) {
+                        return JSON.stringify({ handle: m[1].toLowerCase() });
+                    }
+                }
+            }
+            return JSON.stringify({ handle: '' });
+        })();
+    """.trimIndent()
+
     val SCRIPT_HAS_CONVERSATION_LIST = """
         (function() {
             $JS_VISIBILITY_FN

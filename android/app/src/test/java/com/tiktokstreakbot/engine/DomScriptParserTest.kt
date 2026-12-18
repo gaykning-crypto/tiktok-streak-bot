@@ -346,6 +346,9 @@ class DomScriptParserTest {
         assertEquals(200, netState.lastStatus)
 
         assertTrue(TikTokDomScripts.SCRIPT_INSTALL_NETWORK_OBSERVER.contains("__tsbNet"))
+        assertTrue(TikTokDomScripts.SCRIPT_DETECT_SELF_HANDLE.contains("header a[href*='/@']"))
+        assertEquals("gaykning", DomScriptParser.parseSelfHandle(JSONObject.quote("""{"handle":"@GayKning"}""")))
+        assertEquals(null, DomScriptParser.parseSelfHandle(JSONObject.quote("""{"handle":""}""")))
         assertTrue(TikTokDomScripts.scriptInspectConversationRow("u1", "PurinS.", "purins").contains("collectConversationItems"))
         assertTrue(TikTokDomScripts.scriptCountChatMessageMatches("🔥", markExisting = true).contains("data-tsb-pre"))
 

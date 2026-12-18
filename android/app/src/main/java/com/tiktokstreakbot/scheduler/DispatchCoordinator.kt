@@ -27,14 +27,33 @@ interface ConnectivityPort {
     suspend fun awaitOnline(timeoutMs: Long = 0L): Boolean = isOnline()
 }
 
+data class AccountDispatchReport(
+    val accountLabel: String,
+    val result: DispatchResult
+)
+
 interface AlertNotifierPort {
     fun notifySessionExpired()
+    fun notifyAccountSessionExpired(accountLabel: String) {
+        notifySessionExpired()
+    }
     fun notifyDispatchComplete(result: DispatchResult)
+    fun notifyMultiDispatchComplete(reports: List<AccountDispatchReport>) {
+        val combined = DispatchResult(
+            sentCount = reports.sumOf { it.result.sentCount },
+            failedCount = reports.sumOf { it.result.failedCount },
+            uncertainSendCount = reports.sumOf { it.result.uncertainSendCount }
+        )
+        notifyDispatchComplete(combined)
+    }
     fun notifyRetriesExhausted(
         failedNames: List<String> = emptyList(),
         sentNames: List<String> = emptyList(),
         uncertainNames: List<String> = emptyList()
     )
+    fun notifyMultiRetriesExhausted(accountSummaryLines: List<String>) {
+        notifyRetriesExhausted()
+    }
 }
 
 class DispatchCoordinator(

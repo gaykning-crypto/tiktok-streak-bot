@@ -36,3 +36,6 @@ def test_release_workflow_ci_hardening():
     assert "$env:GITHUB_REF_NAME" in text
     assert "${{ github.ref_name }}" not in text
     assert "ANDROID_KEYSTORE_BASE64 is required on release tags" in text
+    assert "TikTokStreakBot-android.apk" in text
+    assert "TikTokStreakBot-multi-android.apk" in text
+    assert "assembleSingleRelease assembleMultiRelease" in text

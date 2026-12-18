@@ -23,7 +23,7 @@ from tiktok_bot.updater import (
 
 
 def test_version_constants():
-    assert APP_VERSION == "1.5.0"
+    assert APP_VERSION == "1.6.0"
     assert parse_version(APP_VERSION) is not None
     assert GITHUB_REPO == "gaykning-crypto/tiktok-streak-bot"
 

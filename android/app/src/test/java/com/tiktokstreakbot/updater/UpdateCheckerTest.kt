@@ -130,6 +130,47 @@ class UpdateCheckerTest {
         // JSON null fields handled safely
         val nullFieldsJson = """{"tag_name":null,"draft":false,"prerelease":false,"assets":null}"""
         assertNull(UpdateChecker.parseLatestReleaseJson(nullFieldsJson, "1.0.0"))
+
+        // Dual-edition flavor isolation: Multi only selects TikTokStreakBot-multi-android.apk, Single only selects TikTokStreakBot-android.apk
+        val dualEditionJson = """
+            {
+              "tag_name": "v1.6.0",
+              "draft": false,
+              "prerelease": false,
+              "html_url": "https://github.com/gaykning-crypto/tiktok-streak-bot/releases/tag/v1.6.0",
+              "assets": [
+                {
+                  "name": "TikTokStreakBot-android.apk",
+                  "browser_download_url": "https://github.com/gaykning-crypto/tiktok-streak-bot/releases/download/v1.6.0/TikTokStreakBot-android.apk"
+                },
+                {
+                  "name": "TikTokStreakBot-multi-android.apk",
+                  "browser_download_url": "https://github.com/gaykning-crypto/tiktok-streak-bot/releases/download/v1.6.0/TikTokStreakBot-multi-android.apk"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val singleUpdate = UpdateChecker.parseLatestReleaseJson(
+            dualEditionJson,
+            currentVersion = "1.5.0",
+            expectedAssetName = UpdateChecker.ANDROID_ASSET_NAME
+        )
+        val multiUpdate = UpdateChecker.parseLatestReleaseJson(
+            dualEditionJson,
+            currentVersion = "1.5.0",
+            expectedAssetName = UpdateChecker.ANDROID_MULTI_ASSET_NAME
+        )
+        assertTrue(singleUpdate?.downloadUrl?.endsWith("TikTokStreakBot-android.apk") == true)
+        assertTrue(multiUpdate?.downloadUrl?.endsWith("TikTokStreakBot-multi-android.apk") == true)
+        // Multi returns null if release only has Single APK
+        assertNull(
+            UpdateChecker.parseLatestReleaseJson(
+                validJson,
+                currentVersion = "1.2.0",
+                expectedAssetName = UpdateChecker.ANDROID_MULTI_ASSET_NAME
+            )
+        )
     }
 
     @Test

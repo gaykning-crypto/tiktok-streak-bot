@@ -102,6 +102,14 @@ object DomScriptParser {
         }
     }
 
+    fun parseSelfHandle(rawEvalResult: String?): String? {
+        val text = unquoteJsEvalResult(rawEvalResult)
+        if (text.isBlank()) return null
+        return runCatching {
+            ConfigStore.normalizeHandle(JSONObject(text).safeOptString("handle"))
+        }.getOrNull()
+    }
+
     fun parseReadyCheck(rawEvalResult: String?): Boolean {
         val text = unquoteJsEvalResult(rawEvalResult)
         if (text.isBlank()) return false

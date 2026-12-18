@@ -63,8 +63,28 @@ class NotificationHelper(private val context: Context) : AlertNotifierPort {
         )
     }
 
+    override fun notifyAccountSessionExpired(accountLabel: String) {
+        val clean = accountLabel.trim().ifEmpty { "Account" }
+        val notifId = NOTIF_ID_ACCOUNT_EXPIRED_BASE + (clean.hashCode() and 0x3FF)
+        postAlert(
+            id = notifId,
+            title = "TikTok Session Expired: $clean",
+            text = "Tap to open Master Terminal and re-login [$clean]."
+        )
+    }
+
     override fun notifyDispatchComplete(result: DispatchResult) {
         val content = formatDispatchSummary(result)
+        postAlert(
+            id = NOTIF_ID_SUMMARY,
+            title = content.title,
+            text = content.shortText,
+            bigText = content.bigText
+        )
+    }
+
+    override fun notifyMultiDispatchComplete(reports: List<AccountDispatchReport>) {
+        val content = formatMultiDispatchSummary(reports)
         postAlert(
             id = NOTIF_ID_SUMMARY,
             title = content.title,
@@ -79,6 +99,16 @@ class NotificationHelper(private val context: Context) : AlertNotifierPort {
         uncertainNames: List<String>
     ) {
         val content = formatRetriesExhausted(failedNames, sentNames, uncertainNames)
+        postAlert(
+            id = NOTIF_ID_SUMMARY,
+            title = content.title,
+            text = content.shortText,
+            bigText = content.bigText
+        )
+    }
+
+    override fun notifyMultiRetriesExhausted(accountSummaryLines: List<String>) {
+        val content = formatMultiRetriesExhausted(accountSummaryLines)
         postAlert(
             id = NOTIF_ID_SUMMARY,
             title = content.title,
@@ -133,6 +163,7 @@ class NotificationHelper(private val context: Context) : AlertNotifierPort {
         const val NOTIF_ID_RUNNING = 101
         const val NOTIF_ID_EXPIRED = 102
         const val NOTIF_ID_SUMMARY = 103
+        const val NOTIF_ID_ACCOUNT_EXPIRED_BASE = 1000
 
         private fun cleanNames(names: List<String>): List<String> =
             names.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
@@ -282,6 +313,108 @@ class NotificationHelper(private val context: Context) : AlertNotifierPort {
 
             return NotificationContent(
                 title = title,
+                shortText = shortText,
+                bigText = bigLines.joinToString("\n")
+            )
+        }
+
+        fun formatMultiDispatchSummary(reports: List<AccountDispatchReport>): NotificationContent {
+            val active = reports.filter {
+                it.result.sentCount > 0 || it.result.failedCount > 0 || it.result.uncertainSendCount > 0
+            }
+            if (active.isEmpty()) {
+                val fallback = "No pending streaks across enabled accounts."
+                return NotificationContent("Master Run Complete", fallback, fallback)
+            }
+            if (active.size == 1) {
+                val single = active.first()
+                val base = formatDispatchSummary(single.result)
+                return NotificationContent(
+                    title = "[${single.accountLabel}] ${base.title}",
+                    shortText = base.shortText,
+                    bigText = "[${single.accountLabel}]\n${base.bigText}"
+                )
+            }
+
+            var totalSent = 0
+            var totalDefiniteFailed = 0
+            var totalUncertain = 0
+            val shortChips = ArrayList<String>(active.size)
+            val bigLines = ArrayList<String>()
+
+            for (rep in active) {
+                val r = rep.result
+                val sentNames = cleanNames(r.sentNames)
+                val failedNames = cleanNames(r.failedNames)
+                val uncertainNames = cleanNames(r.uncertainNames)
+                val sent = maxOf(r.sentCount, sentNames.size)
+                val uncertain = maxOf(r.uncertainSendCount, uncertainNames.size)
+                val definiteFailed = maxOf((r.failedCount - r.uncertainSendCount).coerceAtLeast(0), failedNames.size)
+
+                totalSent += sent
+                totalDefiniteFailed += definiteFailed
+                totalUncertain += uncertain
+
+                val chip = buildString {
+                    append("[${rep.accountLabel}] ")
+                    val parts = ArrayList<String>(3)
+                    if (sent > 0) parts.add("✓$sent")
+                    if (definiteFailed > 0) parts.add("✗$definiteFailed")
+                    if (uncertain > 0) parts.add("?$uncertain")
+                    append(parts.joinToString("/"))
+                }
+                shortChips.add(chip)
+
+                if (sent > 0) {
+                    val namesPart = if (sentNames.isNotEmpty()) ": ${formatNameList(sentNames, 8)}" else ""
+                    bigLines.add("[${rep.accountLabel}] ✓ Sent ($sent)$namesPart")
+                }
+                if (definiteFailed > 0) {
+                    val namesPart = if (failedNames.isNotEmpty()) ": ${formatNameList(failedNames, 8)}" else ""
+                    bigLines.add("[${rep.accountLabel}] ✗ Failed ($definiteFailed)$namesPart")
+                }
+                if (uncertain > 0) {
+                    val namesPart = if (uncertainNames.isNotEmpty()) ": ${formatNameList(uncertainNames, 8)}" else ""
+                    bigLines.add("[${rep.accountLabel}] ? Unconfirmed ($uncertain)$namesPart")
+                }
+            }
+
+            val totalAttempted = totalSent + totalDefiniteFailed + totalUncertain
+            val title = when {
+                totalDefiniteFailed == 0 && totalUncertain == 0 ->
+                    "✓ Streaks Sent ($totalSent/$totalAttempted · ${active.size} accts)"
+                totalSent == 0 && totalUncertain == 0 ->
+                    "✗ Streak Send Failed (0/$totalAttempted · ${active.size} accts)"
+                else -> {
+                    val parts = buildList {
+                        if (totalSent > 0) add("$totalSent Sent")
+                        if (totalDefiniteFailed > 0) add("$totalDefiniteFailed Failed")
+                        if (totalUncertain > 0) add("$totalUncertain Unconfirmed")
+                    }
+                    "Master: ${parts.joinToString(" · ")} (${active.size} accts)"
+                }
+            }
+
+            return NotificationContent(
+                title = title,
+                shortText = shortChips.joinToString("  |  "),
+                bigText = bigLines.joinToString("\n")
+            )
+        }
+
+        fun formatMultiRetriesExhausted(accountSummaryLines: List<String>): NotificationContent {
+            val cleanLines = accountSummaryLines.map { it.trim() }.filter { it.isNotEmpty() }
+            val shortText = if (cleanLines.isNotEmpty()) {
+                cleanLines.first()
+            } else {
+                "All 5 retries failed across pending accounts. Tap to inspect log."
+            }
+            val bigLines = buildList {
+                addAll(cleanLines)
+                add("All 5 retries failed (offline or TikTok error). Tap to inspect Master Log.")
+            }
+            return NotificationContent(
+                title = "✗ Master Streak Retries Exhausted",
                 shortText = shortText,
                 bigText = bigLines.joinToString("\n")
             )

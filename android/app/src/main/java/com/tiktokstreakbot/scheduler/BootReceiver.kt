@@ -41,7 +41,7 @@ class BootReceiver : BroadcastReceiver() {
             lastRolloverDoneDay = cfg.schedule.lastRolloverDoneDay
         )
 
-        if (shouldCatchup && app.configStore.hasRetryablePendingStreaksToday(today)) {
+        if (shouldCatchup && app.hasAnyRetryablePendingStreaksToday(today)) {
             app.logStore.append("Device booted with pending streaks — scheduling catch-up in 15s.")
             // Schedule +15s alarm (avoids Android 15 BOOT_COMPLETED dataSync FGS restriction & waits for network)
             runCatching { app.alarmScheduler.scheduleBootCatchup(delayMillis = 15_000L) }
