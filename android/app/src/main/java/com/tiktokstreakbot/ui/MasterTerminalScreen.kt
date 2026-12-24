@@ -62,6 +62,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.app.ActivityCompat
 import com.tiktokstreakbot.data.AccountSlot
+import com.tiktokstreakbot.data.ActivityLogStore
 import com.tiktokstreakbot.data.AppConfig
 import com.tiktokstreakbot.data.AuthState
 import com.tiktokstreakbot.data.ConfigStore
@@ -1086,9 +1087,9 @@ private fun MasterLogViewer(
                 }
                 OutlinedButton(
                     onClick = {
-                        val fullText = displayedLogs.joinToString("\n") { "[${it.timestamp}] ${it.message}" }
-                        if (fullText.isNotEmpty()) {
-                            clipboard.setText(AnnotatedString(fullText))
+                        val recentText = ActivityLogStore.formatRecentForClipboard(displayedLogs)
+                        if (recentText.isNotEmpty()) {
+                            clipboard.setText(AnnotatedString(recentText))
                             copiedFeedback = true
                         }
                     },

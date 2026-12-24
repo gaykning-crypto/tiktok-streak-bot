@@ -31,6 +31,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.tiktokstreakbot.data.ActivityLogStore
 import com.tiktokstreakbot.data.AppConfig
 import com.tiktokstreakbot.data.LogEntry
 import kotlinx.coroutines.delay
@@ -122,9 +123,9 @@ fun ActivityLogTab(
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 OutlinedButton(
                     onClick = {
-                        val fullText = logs.joinToString("\n") { "[${it.timestamp}] ${it.message}" }
-                        if (fullText.isNotEmpty()) {
-                            clipboard.setText(AnnotatedString(fullText))
+                        val recentText = ActivityLogStore.formatRecentForClipboard(logs)
+                        if (recentText.isNotEmpty()) {
+                            clipboard.setText(AnnotatedString(recentText))
                             copiedFeedback = true
                         }
                     },

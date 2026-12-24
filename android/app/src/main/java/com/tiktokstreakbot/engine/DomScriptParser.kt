@@ -27,7 +27,8 @@ object DomScriptParser {
         val found: Boolean,
         val name: String = "",
         val rawText: String = "",
-        val handle: String = ""
+        val handle: String = "",
+        val diag: String = ""
     )
 
     data class ConversationRowInspection(
@@ -240,7 +241,8 @@ object DomScriptParser {
                 found = obj.optBoolean("found", false),
                 name = obj.safeOptString("name").trim(),
                 rawText = raw,
-                handle = resolvedHandle
+                handle = resolvedHandle,
+                diag = obj.safeOptString("diag").trim()
             )
         } catch (_: Exception) {
             ActiveHeaderResult(found = false)

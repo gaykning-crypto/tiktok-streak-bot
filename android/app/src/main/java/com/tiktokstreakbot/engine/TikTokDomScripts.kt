@@ -667,6 +667,34 @@ object TikTokDomScripts {
             var leftList = findConversationScrollList();
             var leftRect = (leftList && leftList.getBoundingClientRect) ? leftList.getBoundingClientRect() : null;
             var hasLeftSidebar = !!(leftRect && leftRect.width > 80 && leftRect.right < 700);
+            var minRightX = hasLeftSidebar ? (leftRect.right - 8) : 260;
+
+            var IGNORE_HEADER_TEXTS = {
+                'messages': true,
+                'send': true,
+                'active now': true,
+                'online': true,
+                'offline': true,
+                'typing...': true,
+                'more': true,
+                'call': true,
+                'video': true,
+                'info': true,
+                'details': true,
+                'settings': true,
+                'back': true
+            };
+
+            function isSiteTopNav(el) {
+                if (!el || !el.closest) return false;
+                if (el.closest('nav')) return true;
+                var hdr = el.closest('header');
+                if (!hdr) return false;
+                var hr = hdr.getBoundingClientRect ? hdr.getBoundingClientRect() : null;
+                if (!hr) return true;
+                // Only reject full-width top site navbar; allow right-pane chat <header>
+                return (hr.top <= 16 && hr.width >= 800 && hr.left < 100);
+            }
 
             function extractHeaderHandle(boxEl, fallbackLines) {
                 if (boxEl) {
@@ -703,28 +731,48 @@ object TikTokDomScripts {
 
             function extractHeaderCandidate(el) {
                 if (!el) return null;
-                if (el.closest && el.closest('header, nav')) return null;
+                if (isSiteTopNav(el)) return null;
                 if (leftList && (leftList.contains(el) || el.contains(leftList))) return null;
                 if (!isElementVisiblyRendered(el, null)) return null;
                 var r = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
                 if (!r || r.width <= 0 || r.height <= 0) return null;
                 if (hasLeftSidebar && r.right <= leftRect.right + 10) return null;
                 var raw = (el.innerText || el.textContent || '').trim();
+                var headerBox = (el.closest && el.closest("[data-e2e='chat-room-header'], [data-e2e='dm-chat-header'], [data-e2e='dm-new-chat-header'], [data-e2e*='chat-header'], [class*='DivChatHeader'], [class*='ChatHeader'], header")) || el;
+                if (leftList && headerBox && headerBox.contains(leftList)) headerBox = el;
+                if (headerBox && isSiteTopNav(headerBox)) headerBox = el;
+                // If an avatar <a href='/@handle'> has no text, check its immediate header parent (<= 140px tall)
+                if (!raw && el.tagName && el.tagName.toUpperCase() === 'A' && el.parentElement) {
+                    var p = el.parentElement;
+                    var pr = p.getBoundingClientRect ? p.getBoundingClientRect() : null;
+                    if (pr && pr.height <= 140 && pr.left >= minRightX && (!leftList || !p.contains(leftList))) {
+                        raw = (p.innerText || p.textContent || '').trim();
+                        if (raw) headerBox = p;
+                    }
+                }
                 if (!raw) return null;
                 var lines = raw.split(/\r?\n/).map(function(v) { return v.trim(); }).filter(function(v) { return v.length > 0; });
                 var name = lines.length > 0 ? lines[0] : raw;
-                if (!name || name.toLowerCase() === 'messages') return null;
-                var headerBox = (el.closest && el.closest("[data-e2e='chat-room-header'], [data-e2e='dm-chat-header'], [class*='DivChatHeader'], [class*='ChatHeader']")) || el;
-                if (leftList && headerBox && headerBox.contains(leftList)) headerBox = el;
+                var nameLower = name.toLowerCase();
+                if (!name || IGNORE_HEADER_TEXTS[nameLower]) return null;
                 var handle = extractHeaderHandle(headerBox, lines);
-                return { found: true, name: name, rawText: raw.slice(0, 120), handle: handle };
+                return { found: true, name: name, rawText: raw.slice(0, 120), handle: handle, diag: '' };
             }
 
             var headerSels = [
+                "[data-e2e='dm-new-chat-header'] [data-e2e*='nickname']",
+                "[data-e2e='dm-new-chat-header'] [class*='Nickname']",
+                "[data-e2e='dm-new-chat-header'] a[href*='@']",
                 "[data-e2e='chat-room-header'] [data-e2e*='nickname']",
                 "[data-e2e='chat-room-header'] [class*='Nickname']",
                 "[data-e2e='chat-room-header'] a[href*='@']",
                 "[data-e2e='dm-chat-header'] [class*='Nickname']",
+                "[data-e2e*='chat-header'] [data-e2e*='nickname']",
+                "[data-e2e*='chat-header'] [class*='Nickname']",
+                "[data-e2e*='chat-header'] a[href*='@']",
+                "[data-e2e*='header-nickname']",
+                "[data-e2e='chat-room-nickname']",
+                "[data-e2e='chat-nickname']",
                 "[class*='DivChatHeader'] [class*='PHeaderNickname']",
                 "[class*='DivChatHeader'] [class*='SpanHeaderNickname']",
                 "[class*='DivChatHeader'] [class*='Nickname']",
@@ -732,8 +780,11 @@ object TikTokDomScripts {
                 "[class*='ChatHeader'] a[href*='@']",
                 "[class*='PHeaderNickname']",
                 "[class*='SpanHeaderNickname']",
+                "[data-e2e='dm-new-chat-header']",
                 "[data-e2e='chat-room-header']",
                 "[data-e2e='dm-chat-header']",
+                "[data-e2e*='chat-header']",
+                "[data-e2e*='dm-header']",
                 "[class*='DivChatHeader']"
             ];
             for (var i = 0; i < headerSels.length; i++) {
@@ -744,7 +795,7 @@ object TikTokDomScripts {
                 }
             }
 
-            // Fallback inside the isolated right-hand chat pane above the composer
+            // Fallback 1: Inside the isolated right-hand chat pane above the composer
             var box = findEditorBox();
             var composerRoot = box ? (box.closest ? (box.closest("[data-e2e='dm-new-input-editor'], [data-e2e='chat-input']") || box) : box) : null;
             var pane = null;
@@ -757,7 +808,7 @@ object TikTokDomScripts {
             }
             if (pane) {
                 var paneRect = pane.getBoundingClientRect();
-                var fallbackNodes = pane.querySelectorAll("[data-e2e*='header'], [class*='Header'], a[href*='@'], h1, h2, h3");
+                var fallbackNodes = pane.querySelectorAll("[data-e2e*='header'], [data-e2e*='nickname'], [class*='Header'], [class*='Nickname'], header, a[href*='@'], h1, h2, h3, h4");
                 for (var f = 0; f < fallbackNodes.length; f++) {
                     var fn = fallbackNodes[f];
                     if (composerRoot && composerRoot.contains(fn)) continue;
@@ -766,9 +817,35 @@ object TikTokDomScripts {
                     var fRes = extractHeaderCandidate(fn);
                     if (fRes) return JSON.stringify(fRes);
                 }
+                // Leaf text scan strictly inside top 120px strip of the right chat pane
+                var leafNodes = pane.querySelectorAll("p, span, a");
+                for (var ln = 0; ln < leafNodes.length; ln++) {
+                    var le = leafNodes[ln];
+                    if (composerRoot && composerRoot.contains(le)) continue;
+                    var lr = le.getBoundingClientRect ? le.getBoundingClientRect() : null;
+                    if (!lr || lr.height > 64 || (lr.top - paneRect.top) > 120 || lr.left < minRightX) continue;
+                    var lRes = extractHeaderCandidate(le);
+                    if (lRes) return JSON.stringify(lRes);
+                }
             }
 
-            return JSON.stringify({ found: false, name: '', rawText: '' });
+            // Fallback 2: Geometric right-pane top strip when composer hasn't mounted yet
+            if (hasLeftSidebar) {
+                var topMinY = Math.max(40, leftRect.top - 10);
+                var topMaxY = topMinY + 150;
+                var geoNodes = document.querySelectorAll("header, [data-e2e*='header'], [data-e2e*='nickname'], a[href*='@'], h1, h2, h3, h4, p, span");
+                for (var g = 0; g < geoNodes.length; g++) {
+                    var gn = geoNodes[g];
+                    if (composerRoot && composerRoot.contains(gn)) continue;
+                    var gr = gn.getBoundingClientRect ? gn.getBoundingClientRect() : null;
+                    if (!gr || gr.left < leftRect.right + 10 || gr.top < topMinY || gr.top > topMaxY || gr.height > 72) continue;
+                    var gRes = extractHeaderCandidate(gn);
+                    if (gRes) return JSON.stringify(gRes);
+                }
+            }
+
+            var diag = !box ? 'no-editor' : (!pane ? 'no-pane' : 'pane-top-empty');
+            return JSON.stringify({ found: false, name: '', rawText: '', handle: '', diag: diag });
         })();
     """.trimIndent()
 

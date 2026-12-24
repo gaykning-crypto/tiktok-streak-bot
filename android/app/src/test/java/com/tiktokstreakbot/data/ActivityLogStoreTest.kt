@@ -43,4 +43,26 @@ class ActivityLogStoreTest {
         assertTrue(store.entries.value.isEmpty())
         assertTrue(ActivityLogStore(file, maxEntries = 10).entries.value.isEmpty())
     }
+
+    @Test
+    fun formatsRecentLogsWithinDiscordCharacterLimit() {
+        val shortEntries = listOf(
+            LogEntry("12-25 00:00:01", "Starting streak dispatch..."),
+            LogEntry("12-25 00:00:05", "✓ Sent streak to Sillaphat")
+        )
+        val shortClip = ActivityLogStore.formatRecentForClipboard(shortEntries)
+        assertEquals(
+            "[12-25 00:00:01] Starting streak dispatch...\n[12-25 00:00:05] ✓ Sent streak to Sillaphat",
+            shortClip
+        )
+
+        val manyEntries = (1..120).map { idx ->
+            LogEntry("12-25 00:00:${idx.toString().padStart(2, '0')}", "Log line #$idx with detailed status message for testing Discord limit")
+        }
+        val capped = ActivityLogStore.formatRecentForClipboard(manyEntries)
+        assertTrue("Expected <= 1850 chars, got ${capped.length}", capped.length <= ActivityLogStore.DISCORD_SAFE_CLIPBOARD_MAX_CHARS)
+        assertTrue(capped.startsWith("... (latest "))
+        assertTrue(capped.contains("Log line #120"))
+        assertTrue(!capped.contains("Log line #1 "))
+    }
 }

@@ -82,4 +82,38 @@ class ActivityLogStore(
             }
         }
     }
+
+    companion object {
+        const val DISCORD_SAFE_CLIPBOARD_MAX_CHARS = 1850
+
+        fun formatRecentForClipboard(
+            entries: List<LogEntry>,
+            maxChars: Int = DISCORD_SAFE_CLIPBOARD_MAX_CHARS
+        ): String {
+            if (entries.isEmpty() || maxChars <= 0) return ""
+            val formatted = entries.map { "[${it.timestamp}] ${it.message}" }
+            val full = formatted.joinToString("\n")
+            if (full.length <= maxChars) return full
+
+            val headerBudget = 44 // e.g. "... (latest 999 of 999 lines)\n"
+            val bodyBudget = (maxChars - headerBudget).coerceAtLeast(120)
+            val chosenReversed = ArrayList<String>()
+            var used = 0
+            for (i in formatted.lastIndex downTo 0) {
+                val line = formatted[i]
+                val extra = if (chosenReversed.isEmpty()) line.length else line.length + 1
+                if (chosenReversed.isNotEmpty() && used + extra > bodyBudget) break
+                if (chosenReversed.isEmpty() && line.length > bodyBudget) {
+                    chosenReversed.add(line.takeLast(bodyBudget))
+                    break
+                }
+                chosenReversed.add(line)
+                used += extra
+            }
+            val selected = chosenReversed.asReversed()
+            val prefix = "... (latest ${selected.size} of ${formatted.size} lines)\n"
+            val result = prefix + selected.joinToString("\n")
+            return if (result.length <= maxChars) result else result.takeLast(maxChars)
+        }
+    }
 }

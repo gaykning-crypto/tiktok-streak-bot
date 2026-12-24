@@ -198,6 +198,8 @@ class DomScriptParserTest {
         assertFalse(TikTokDomScripts.SCRIPT_TRIGGER_SEND.contains("pointerdown"))
         assertTrue(TikTokDomScripts.SCRIPT_TRIGGER_SEND.contains("ok: false, detail: \"already-cleared\""))
         assertTrue(TikTokDomScripts.SCRIPT_GET_ACTIVE_CHAT_HEADER.contains("chat-room-header"))
+        assertTrue(TikTokDomScripts.SCRIPT_GET_ACTIVE_CHAT_HEADER.contains("dm-new-chat-header"))
+        assertTrue(TikTokDomScripts.SCRIPT_GET_ACTIVE_CHAT_HEADER.contains("isSiteTopNav"))
         assertTrue(TikTokDomScripts.SCRIPT_GET_ACTIVE_CHAT_HEADER.contains("querySelectorAll"))
         assertTrue(TikTokDomScripts.SCRIPT_GET_ACTIVE_CHAT_HEADER.contains("leftList"))
 
@@ -259,6 +261,11 @@ class DomScriptParserTest {
         assertFalse(DomScriptParser.doesHeaderMatchTarget(renamedHeader, "Sillaphat", targetHandle = "other_user"))
         assertFalse(DomScriptParser.doesHeaderMatchTarget(renamedHeader, "Sillaphat", targetHandle = null))
         assertFalse(DomScriptParser.doesHeaderMatchTarget(header, "Alice"))
+        val unavailableHeader = DomScriptParser.parseActiveHeaderResult(
+            JSONObject.quote("""{"found":false,"name":"","rawText":"","handle":"","diag":"no-editor"}""")
+        )
+        assertFalse(unavailableHeader.found)
+        assertEquals("no-editor", unavailableHeader.diag)
         assertFalse(DomScriptParser.doesHeaderMatchTarget(DomScriptParser.parseActiveHeaderResult("null"), "Sillaphat"))
         assertFalse(
             DomScriptParser.doesHeaderMatchTarget(

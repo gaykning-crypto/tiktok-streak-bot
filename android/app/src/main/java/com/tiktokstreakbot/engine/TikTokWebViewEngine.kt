@@ -854,6 +854,30 @@ class TikTokWebViewEngine(
             )
         }
 
+        // Re-verify active chat header right before firing Send so a late chat switch can never send to the wrong person
+        val finalHeaderCheck = DomScriptParser.parseActiveHeaderResult(
+            evalJs(session, TikTokDomScripts.SCRIPT_GET_ACTIVE_CHAT_HEADER)
+        )
+        if (!DomScriptParser.doesHeaderMatchTarget(finalHeaderCheck, name, handle)) {
+            val shown = if (finalHeaderCheck.found) finalHeaderCheck.name else {
+                val d = finalHeaderCheck.diag.takeIf { it.isNotBlank() }?.let { ":$it" }.orEmpty()
+                "header-unavailable$d"
+            }
+            configStore.recordDispatchOutcome(
+                userId = userId,
+                ok = false,
+                isTest = isTest,
+                failureReason = "chat changed before send"
+            )
+            onLog("${logPrefix}✗ Refused to send to $name — active chat changed to '$shown' before send")
+            return AttemptResult(
+                outcome = SendOutcome.FAILED_SAFE_TO_RETRY,
+                preSendMsgCount = beforeMsgCount,
+                preSendPreview = preSendPreview,
+                preSendIndex = preSendIndex
+            )
+        }
+
         // Persist per-friend uncertainty immediately BEFORE firing Send so mid-send timeout never duplicates
         configStore.markSendUncertain(userId)
         onSendTriggered()
@@ -939,6 +963,7 @@ class TikTokWebViewEngine(
         val deadline = System.currentTimeMillis() + timeoutMs
         var sawAnyHeader = false
         var lastHeaderName = ""
+        var lastDiag = ""
         while (System.currentTimeMillis() < deadline && !session.rendererCrashed.get()) {
             val header = DomScriptParser.parseActiveHeaderResult(
                 evalJs(session, TikTokDomScripts.SCRIPT_GET_ACTIVE_CHAT_HEADER)
@@ -957,12 +982,15 @@ class TikTokWebViewEngine(
                     }
                     return DomScriptParser.ActionBoolResult(true, header.name)
                 }
+            } else if (header.diag.isNotBlank()) {
+                lastDiag = header.diag
             }
             delay(200)
         }
+        val unavailableDetail = if (lastDiag.isNotBlank()) "header-unavailable:$lastDiag" else "header-unavailable"
         return DomScriptParser.ActionBoolResult(
             ok = false,
-            detail = if (sawAnyHeader) lastHeaderName else "header-unavailable"
+            detail = if (sawAnyHeader) lastHeaderName else unavailableDetail
         )
     }
 
