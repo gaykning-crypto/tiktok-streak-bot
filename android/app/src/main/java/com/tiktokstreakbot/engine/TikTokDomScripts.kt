@@ -669,6 +669,12 @@ object TikTokDomScripts {
             var hasLeftSidebar = !!(leftRect && leftRect.width > 80 && leftRect.right < 700);
             var minRightX = hasLeftSidebar ? (leftRect.right - 8) : 260;
 
+            var msgList = document.querySelector("[data-e2e='dm-new-message-list'], [data-e2e='chat-message-list'], [data-e2e='dm-message-list'], [role='log']");
+            if (msgList && leftList && (msgList.contains(leftList) || leftList.contains(msgList))) {
+                msgList = null;
+            }
+            var msgListRect = (msgList && msgList.getBoundingClientRect) ? msgList.getBoundingClientRect() : null;
+
             var IGNORE_HEADER_TEXTS = {
                 'messages': true,
                 'send': true,
@@ -696,11 +702,41 @@ object TikTokDomScripts {
                 return (hr.top <= 16 && hr.width >= 800 && hr.left < 100);
             }
 
+            function isInsideMessageList(el) {
+                if (!el) return false;
+                if (msgList && (msgList === el || msgList.contains(el))) return true;
+                if (el.closest && el.closest("[data-e2e='dm-new-message-list'], [data-e2e='chat-message-list'], [data-e2e='dm-message-list'], [role='log'], [data-e2e='dm-new-chat-item'], [data-e2e='dm-new-shared-video']")) {
+                    return true;
+                }
+                return false;
+            }
+
+            function getSiteTopBarBottom() {
+                var topBars = document.querySelectorAll('header, nav');
+                var maxB = 0;
+                for (var t = 0; t < topBars.length; t++) {
+                    var tr = topBars[t].getBoundingClientRect ? topBars[t].getBoundingClientRect() : null;
+                    if (tr && tr.top <= 16 && tr.width >= 800 && tr.left < 100 && tr.height <= 90 && tr.bottom > maxB) {
+                        maxB = tr.bottom;
+                    }
+                }
+                return maxB;
+            }
+
             function extractHeaderHandle(boxEl, fallbackLines) {
+                var uidEl = (boxEl && boxEl.querySelector)
+                    ? boxEl.querySelector("[data-e2e='chat-uniqueid']")
+                    : document.querySelector("[data-e2e='dm-new-chatbox'] [data-e2e='chat-uniqueid'], [data-e2e='chat-uniqueid']");
+                if (uidEl && !isInsideMessageList(uidEl) && (!leftList || !leftList.contains(uidEl))) {
+                    var uidTxt = (uidEl.innerText || uidEl.textContent || '').replace(/\s+/g, '').trim();
+                    var um = uidTxt.match(/^@?([A-Za-z0-9._-]{2,32})$/);
+                    if (um && um[1]) return um[1].toLowerCase();
+                }
                 if (boxEl) {
                     if (boxEl.querySelectorAll) {
                         var links = boxEl.querySelectorAll("a[href*='/@']");
                         for (var li = 0; li < links.length; li++) {
+                            if (isInsideMessageList(links[li])) continue;
                             var href = links[li].getAttribute('href') || '';
                             var hm = href.match(/\/@([A-Za-z0-9._-]{2,32})/);
                             if (hm && hm[1]) return hm[1].toLowerCase();
@@ -715,14 +751,14 @@ object TikTokDomScripts {
                     if (boxTxt) {
                         var bLines = boxTxt.split(/\r?\n/).map(function(v) { return v.trim(); });
                         for (var bi = 0; bi < bLines.length; bi++) {
-                            var bm = bLines[bi].match(/^@([A-Za-z0-9._-]{2,32})$/);
+                            var bm = bLines[bi].match(/^@\s*([A-Za-z0-9._-]{2,32})$/);
                             if (bm && bm[1]) return bm[1].toLowerCase();
                         }
                     }
                 }
                 if (fallbackLines) {
                     for (var fi = 1; fi < fallbackLines.length; fi++) {
-                        var fm = fallbackLines[fi].match(/^@([A-Za-z0-9._-]{2,32})$/);
+                        var fm = fallbackLines[fi].match(/^@\s*([A-Za-z0-9._-]{2,32})$/);
                         if (fm && fm[1]) return fm[1].toLowerCase();
                     }
                 }
@@ -732,20 +768,20 @@ object TikTokDomScripts {
             function extractHeaderCandidate(el) {
                 if (!el) return null;
                 if (isSiteTopNav(el)) return null;
+                if (isInsideMessageList(el)) return null;
                 if (leftList && (leftList.contains(el) || el.contains(leftList))) return null;
                 if (!isElementVisiblyRendered(el, null)) return null;
                 var r = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
                 if (!r || r.width <= 0 || r.height <= 0) return null;
                 if (hasLeftSidebar && r.right <= leftRect.right + 10) return null;
                 var raw = (el.innerText || el.textContent || '').trim();
-                var headerBox = (el.closest && el.closest("[data-e2e='chat-room-header'], [data-e2e='dm-chat-header'], [data-e2e='dm-new-chat-header'], [data-e2e*='chat-header'], [class*='DivChatHeader'], [class*='ChatHeader'], header")) || el;
+                var headerBox = (el.closest && el.closest("[data-e2e='chat-room-header'], [data-e2e='dm-chat-header'], [data-e2e='dm-new-chat-header'], [data-e2e*='chat-header'], [class*='DivChatHeader'], [class*='ChatHeader'], header, [data-e2e='dm-new-chatbox']")) || el;
                 if (leftList && headerBox && headerBox.contains(leftList)) headerBox = el;
                 if (headerBox && isSiteTopNav(headerBox)) headerBox = el;
-                // If an avatar <a href='/@handle'> has no text, check its immediate header parent (<= 140px tall)
                 if (!raw && el.tagName && el.tagName.toUpperCase() === 'A' && el.parentElement) {
                     var p = el.parentElement;
                     var pr = p.getBoundingClientRect ? p.getBoundingClientRect() : null;
-                    if (pr && pr.height <= 140 && pr.left >= minRightX && (!leftList || !p.contains(leftList))) {
+                    if (pr && pr.height <= 140 && pr.left >= minRightX && (!leftList || !p.contains(leftList)) && !isInsideMessageList(p)) {
                         raw = (p.innerText || p.textContent || '').trim();
                         if (raw) headerBox = p;
                     }
@@ -759,7 +795,10 @@ object TikTokDomScripts {
                 return { found: true, name: name, rawText: raw.slice(0, 120), handle: handle, diag: '' };
             }
 
+            // Tier 1: Exact TikTok dm-new-* and legacy chat header selectors
             var headerSels = [
+                "[data-e2e='dm-new-chatbox'] [data-e2e='dm-new-chat-nickname']",
+                "[data-e2e='dm-new-chat-nickname']",
                 "[data-e2e='dm-new-chat-header'] [data-e2e*='nickname']",
                 "[data-e2e='dm-new-chat-header'] [class*='Nickname']",
                 "[data-e2e='dm-new-chat-header'] a[href*='@']",
@@ -795,50 +834,54 @@ object TikTokDomScripts {
                 }
             }
 
-            // Fallback 1: Inside the isolated right-hand chat pane above the composer
+            // Tier 2: Inside the isolated right-hand chat pane strictly ABOVE the message list
             var box = findEditorBox();
             var composerRoot = box ? (box.closest ? (box.closest("[data-e2e='dm-new-input-editor'], [data-e2e='chat-input']") || box) : box) : null;
-            var pane = null;
-            var cur = composerRoot ? composerRoot.parentElement : null;
-            while (cur && cur !== document.body && cur !== document.documentElement) {
-                if (leftList && cur.contains(leftList)) break;
-                var pr = cur.getBoundingClientRect ? cur.getBoundingClientRect() : null;
-                if (pr && pr.width >= 300 && pr.height >= 250) pane = cur;
-                cur = cur.parentElement;
+            var pane = document.querySelector("[data-e2e='dm-new-chatbox']");
+            if (pane && leftList && (pane.contains(leftList) || leftList.contains(pane))) {
+                pane = null;
             }
+            if (!pane) {
+                var cur = composerRoot ? composerRoot.parentElement : null;
+                while (cur && cur !== document.body && cur !== document.documentElement) {
+                    if (leftList && cur.contains(leftList)) break;
+                    var pr = cur.getBoundingClientRect ? cur.getBoundingClientRect() : null;
+                    if (pr && pr.width >= 300 && pr.height >= 250) pane = cur;
+                    cur = cur.parentElement;
+                }
+            }
+            var siteTopBottom = getSiteTopBarBottom();
             if (pane) {
                 var paneRect = pane.getBoundingClientRect();
-                var fallbackNodes = pane.querySelectorAll("[data-e2e*='header'], [data-e2e*='nickname'], [class*='Header'], [class*='Nickname'], header, a[href*='@'], h1, h2, h3, h4");
+                var paneTopY = Math.max(paneRect.top, siteTopBottom);
+                var headerCeilingY = (msgListRect && msgListRect.top > paneTopY + 12)
+                    ? (msgListRect.top + 8)
+                    : (paneTopY + 100);
+                var fallbackNodes = pane.querySelectorAll("[data-e2e*='nickname'], [data-e2e*='header'], [class*='Header'], [class*='Nickname'], header, a[href*='@'], h1, h2, h3, h4, p, span");
                 for (var f = 0; f < fallbackNodes.length; f++) {
                     var fn = fallbackNodes[f];
                     if (composerRoot && composerRoot.contains(fn)) continue;
+                    if (isInsideMessageList(fn)) continue;
                     var fr = fn.getBoundingClientRect ? fn.getBoundingClientRect() : null;
-                    if (fr && (fr.top - paneRect.top) > 140) continue;
+                    if (!fr || fr.height > 72 || fr.top < paneTopY - 4 || fr.bottom > headerCeilingY) continue;
                     var fRes = extractHeaderCandidate(fn);
                     if (fRes) return JSON.stringify(fRes);
                 }
-                // Leaf text scan strictly inside top 120px strip of the right chat pane
-                var leafNodes = pane.querySelectorAll("p, span, a");
-                for (var ln = 0; ln < leafNodes.length; ln++) {
-                    var le = leafNodes[ln];
-                    if (composerRoot && composerRoot.contains(le)) continue;
-                    var lr = le.getBoundingClientRect ? le.getBoundingClientRect() : null;
-                    if (!lr || lr.height > 64 || (lr.top - paneRect.top) > 120 || lr.left < minRightX) continue;
-                    var lRes = extractHeaderCandidate(le);
-                    if (lRes) return JSON.stringify(lRes);
-                }
             }
 
-            // Fallback 2: Geometric right-pane top strip when composer hasn't mounted yet
+            // Tier 3: Geometric right-column top strip strictly above message list (never inside message history)
             if (hasLeftSidebar) {
-                var topMinY = Math.max(40, leftRect.top - 10);
-                var topMaxY = topMinY + 150;
-                var geoNodes = document.querySelectorAll("header, [data-e2e*='header'], [data-e2e*='nickname'], a[href*='@'], h1, h2, h3, h4, p, span");
+                var geoMinY = siteTopBottom;
+                var geoMaxY = (msgListRect && msgListRect.top > geoMinY + 12)
+                    ? (msgListRect.top + 8)
+                    : (geoMinY + 96);
+                var geoNodes = document.querySelectorAll("header, [data-e2e*='nickname'], [data-e2e*='header'], a[href*='@'], h1, h2, h3, h4, p, span");
                 for (var g = 0; g < geoNodes.length; g++) {
                     var gn = geoNodes[g];
                     if (composerRoot && composerRoot.contains(gn)) continue;
+                    if (isInsideMessageList(gn)) continue;
                     var gr = gn.getBoundingClientRect ? gn.getBoundingClientRect() : null;
-                    if (!gr || gr.left < leftRect.right + 10 || gr.top < topMinY || gr.top > topMaxY || gr.height > 72) continue;
+                    if (!gr || gr.left < leftRect.right + 4 || gr.top < geoMinY - 2 || gr.bottom > geoMaxY || gr.height > 72) continue;
                     var gRes = extractHeaderCandidate(gn);
                     if (gRes) return JSON.stringify(gRes);
                 }
@@ -1225,9 +1268,12 @@ object TikTokDomScripts {
                 var scope = null;
                 var geometryFilter = false;
                 var paneSels = [
+                    "[data-e2e='dm-new-message-list']",
                     "[data-e2e='chat-message-list']",
                     "[data-e2e='dm-message-list']",
                     "[data-e2e='chat-room-content']",
+                    "[role='log']",
+                    "[data-e2e='dm-new-chatbox']",
                     "[class*='DivChatMain']",
                     "[class*='DivMessageList']",
                     "[class*='DivChatContent']",
@@ -1244,7 +1290,8 @@ object TikTokDomScripts {
                         if (composerRoot && composerRoot.contains(cand)) continue;
                         if (!isElementVisiblyRendered(cand, null)) continue;
                         var cr = cand.getBoundingClientRect ? cand.getBoundingClientRect() : null;
-                        if (!cr || cr.width < 200 || cr.height < 120) continue;
+                        var isExplicitDm = (p <= 5);
+                        if (!cr || cr.height < 100 || (!isExplicitDm && cr.width < 200) || (isExplicitDm && cr.width < 20)) continue;
                         if (hasLeftSidebar && cr.left < leftRect.right - 24) continue;
                         scope = cand;
                         break;
@@ -1299,7 +1346,7 @@ object TikTokDomScripts {
                     var n = nodes[i];
                     if (composerRoot && (composerRoot.contains(n) || n.contains(composerRoot))) continue;
                     if (leftList && (leftList.contains(n) || n.contains(leftList))) continue;
-                    if (n.closest && n.closest("header, nav, button, [data-e2e='chat-room-header'], [data-e2e='dm-chat-header'], [class*='DivChatHeader']")) continue;
+                    if (n.closest && n.closest("header, nav, button, [data-e2e='chat-room-header'], [data-e2e='dm-chat-header'], [data-e2e='dm-new-chat-nickname'], [data-e2e='chat-uniqueid'], [data-e2e='top-chat-avatar'], [class*='DivChatHeader']")) continue;
                     if (!isElementVisiblyRendered(n, scope)) continue;
                     if (geometryFilter) {
                         var nr = n.getBoundingClientRect ? n.getBoundingClientRect() : null;
